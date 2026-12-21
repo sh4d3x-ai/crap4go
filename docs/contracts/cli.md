@@ -26,6 +26,10 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+For config thresholds, `crap.threshold` takes precedence when explicitly set.
+If `crap.threshold` is omitted, a top-level `threshold` is used. Relative
+`--config` and `--coverprofile` paths are resolved from the current directory
+first and then from the Go module root; absolute paths are used as-is.
 
 ## 3. Config File (`crap4go.yaml`)
 
