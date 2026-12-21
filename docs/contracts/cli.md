@@ -1,0 +1,89 @@
+# CLI Contract — crap4go
+
+Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contract/` keep `--help` output and JSON schema v1 synchronized with this file.
+
+## 1. Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `crap4go analyze [flags] [patterns...]` | Default command. Compute CRAP scores per function; exit `1` on any violation. |
+| `crap4go check [flags]` | Run gates enabled in config (MVP: `crap` only); exit `1` on failure. |
+| `crap4go init [--force]` | Write default `crap4go.yaml` in current directory; refuses overwrite without `--force`. |
+| `crap4go version` / `--version` | Print build version (injected via `-ldflags "-X main.version=..."`). |
+
+## 2. Flags (`analyze` and `check`)
+
+| Flag | Type | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `--config` | `string` | `crap4go.yaml` (if present) | Path to YAML config file. |
+| `--threshold` | `float64` | `30` | Override `crap.threshold`. |
+| `--coverprofile` | `string` | `coverage.out` | Override `coverage.profile`. |
+| `--run-tests` | `bool` | `false` | Run `go test -coverprofile=<tmp> <patterns>` before analysis. |
+| `--changed` | `bool` | `false` | Scope to git working tree changes (staged + unstaged + untracked `.go`). |
+| `--diff` | `bool` | `false` | Scope to functions with lines changed since `HEAD`. |
+| `--diff-base` | `string` | `""` | Scope to functions with lines changed since `<ref>`. |
+| `--format` | `string` | `console` | Output format: `console` or `json`. |
+| `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
+
+Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+
+## 3. Config File (`crap4go.yaml`)
+
+```yaml
+sources: ["./..."]
+exclude:
+  - "**/*_test.go"
+  - "internal/mocks/**"
+crap:
+  enabled: true
+  threshold: 30
+coverage:
+  profile: coverage.out
+  run_tests: false
+  required: true
+  missing: zero # zero | skip
+```
+
+## 4. Output Formats
+
+### Console (`--format console`)
+- Table columns: `CRAP · comp · cov% · function · file:line` (violations first).
+- Summary line: `N functions, M violations, max CRAP X (threshold T)`.
+- ANSI color only when `stdout` is a TTY and `NO_COLOR` is unset.
+
+### JSON (`--format json`)
+`stdout` carries only this JSON document; diagnostics go to `stderr`.
+
+```json
+{
+  "schema": 1,
+  "threshold": 30,
+  "summary": {
+    "functions": 1,
+    "violations": 0,
+    "max_crap": 17.1
+  },
+  "entries": [
+    {
+      "id": "example.com/m/pkg.(*T).Do",
+      "file": "pkg/t.go",
+      "line": 12,
+      "complexity": 7,
+      "coverage": 0.42,
+      "crap": 17.1,
+      "violation": false
+    }
+  ]
+}
+```
+
+Sort order: `crap` descending, `file` ascending, `line` ascending, `id` ascending.
+
+## 5. Exit Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | Success, no violations. |
+| `1` | Gate failed (at least one function has `CRAP > threshold`). |
+| `2` | Usage or config error (unknown flag/key, invalid value, `--changed`/`--diff*` outside git repo). |
+| `3` | Analysis error (Go parse failure, required coverage profile missing, `go test` failed under `--run-tests`). |
