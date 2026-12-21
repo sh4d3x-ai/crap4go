@@ -1,0 +1,4 @@
+{
+  "basic.go:3": {"covered": 1, "total": 1, "cov": 1},
+  "basic.go:7": {"covered": 2, "total": 2, "cov": 1}
+}

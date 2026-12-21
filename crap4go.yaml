@@ -1,0 +1,15 @@
+version: 1
+threshold: 30
+sources:
+  - "./..."
+exclude:
+  - "**/*_test.go"
+  - "internal/mocks/**"
+crap:
+  enabled: true
+  threshold: 30
+coverage:
+  profile: coverage.out
+  run_tests: false
+  required: true
+  missing: zero

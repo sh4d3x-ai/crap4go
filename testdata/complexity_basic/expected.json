@@ -1,0 +1,30 @@
+[
+  {
+    "ID": "fixture.local/complexity_basic.Plain",
+    "File": "complexity_basic/basic.go",
+    "Line": 3,
+    "EndLine": 3,
+    "Complexity": 1
+  },
+  {
+    "ID": "fixture.local/complexity_basic.Branch",
+    "File": "complexity_basic/basic.go",
+    "Line": 5,
+    "EndLine": 22,
+    "Complexity": 6
+  },
+  {
+    "ID": "fixture.local/complexity_basic.(*Box).Run",
+    "File": "complexity_basic/basic.go",
+    "Line": 26,
+    "EndLine": 32,
+    "Complexity": 3
+  },
+  {
+    "ID": "callback",
+    "File": "complexity_basic/basic.go",
+    "Line": 34,
+    "EndLine": 38,
+    "Complexity": 2
+  }
+]

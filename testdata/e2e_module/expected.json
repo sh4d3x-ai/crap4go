@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "threshold": 30,
+  "summary": {
+    "functions": 2,
+    "violations": 0,
+    "max_crap": 2
+  },
+  "entries": [
+    {
+      "id": "example.com/e2e.Branch",
+      "file": "basic.go",
+      "line": 7,
+      "complexity": 2,
+      "coverage": 1,
+      "crap": 2,
+      "violation": false
+    },
+    {
+      "id": "example.com/e2e.Plain",
+      "file": "basic.go",
+      "line": 3,
+      "complexity": 1,
+      "coverage": 1,
+      "crap": 1,
+      "violation": false
+    }
+  ]
+}
