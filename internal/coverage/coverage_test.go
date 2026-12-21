@@ -111,8 +111,8 @@ func TestAttribute(t *testing.T) {
 				{File: "missing.go", StartLine: 1, EndLine: 2, NumStmts: 8, Count: 1},
 			},
 			want: map[string]StatementStats{
-				"Outer": {Covered: 6, Total: 6, Cov: 1},
-				"Inner": {Covered: 3, Total: 5, Cov: 0.6},
+				"a.go:1": {Covered: 6, Total: 6, Cov: 1},
+				"a.go:5": {Covered: 3, Total: 5, Cov: 0.6},
 			},
 		},
 		{
@@ -213,9 +213,9 @@ func TestSortedBlocksDeterministicTieBreakers(t *testing.T) {
 func TestAttributeZeroStatementsCoverageOne(t *testing.T) {
 	t.Parallel()
 
-	units := []UnitRange{{ID: "NoStatements", File: "a.go", StartLine: 1, EndLine: 1}}
+	units := []UnitRange{{ID: "NoStatements", File: "a.go", Line: 1, StartLine: 1, EndLine: 1}}
 	got := Attribute(units, []Block{{File: "a.go", StartLine: 1, EndLine: 1, NumStmts: 0, Count: 0}})
-	if stats, ok := got["NoStatements"]; !ok {
+	if stats, ok := got["a.go:1"]; !ok {
 		t.Fatal("Attribute() missing unit")
 	} else if stats.Covered != 0 || stats.Total != 0 || stats.Cov != 1 {
 		t.Errorf("Attribute() stats = %+v, want zero statements", stats)

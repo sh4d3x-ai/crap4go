@@ -235,12 +235,13 @@ func Attribute(units []UnitRange, blocks []Block) map[string]StatementStats {
 		if unit == nil {
 			continue
 		}
-		value := stats[unit.ID]
+		key := fmt.Sprintf("%s:%d", unit.File, unit.Line)
+		value := stats[key]
 		value.Total += block.NumStmts
 		if block.Count > 0 {
 			value.Covered += block.NumStmts
 		}
-		stats[unit.ID] = value
+		stats[key] = value
 	}
 	for id, value := range stats {
 		if value.Total == 0 {
