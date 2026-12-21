@@ -58,6 +58,7 @@ linters:
             - "slices"
             - "maps"
             - "cmp"
+            - "testing"
           deny:
             - pkg: "os"
               desc: "internal/score must remain I/O-free per ADR-001"
