@@ -1,0 +1,103 @@
+version: "2"
+
+linters:
+  enable:
+    - gocyclo
+    - gocognit
+    - dupl
+    - funlen
+    - errcheck
+    - staticcheck
+    - revive
+    - gosec
+    - depguard
+    - errorlint
+    - exhaustive
+    - copyloopvar
+    - intrange
+  settings:
+    gosec:
+      excludes:
+        - G204
+        - G304
+    gocyclo:
+      min-complexity: 15
+    gocognit:
+      min-complexity: 20
+    funlen:
+      lines: 100
+      statements: 50
+    depguard:
+      rules:
+        command:
+          list-mode: strict
+          files:
+            - "**/cmd/crap4go/**"
+          allow:
+            - "$gostd"
+            - "github.com/sh4d3x-ai/crap4go/internal/cli"
+        cli:
+          list-mode: strict
+          files:
+            - "**/internal/cli/**"
+          allow:
+            - "$gostd"
+            - "github.com/sh4d3x-ai/crap4go/internal/config"
+            - "github.com/sh4d3x-ai/crap4go/internal/gitscope"
+            - "github.com/sh4d3x-ai/crap4go/internal/complexity"
+            - "github.com/sh4d3x-ai/crap4go/internal/coverage"
+            - "github.com/sh4d3x-ai/crap4go/internal/score"
+            - "github.com/sh4d3x-ai/crap4go/internal/report"
+        score:
+          list-mode: strict
+          files:
+            - "**/internal/score/**"
+          allow:
+            - "errors"
+            - "fmt"
+            - "math"
+            - "sort"
+            - "strconv"
+            - "strings"
+            - "slices"
+            - "maps"
+            - "cmp"
+            - "testing"
+          deny:
+            - pkg: "os"
+              desc: "internal/score must remain I/O-free per ADR-001"
+            - pkg: "io/fs"
+              desc: "internal/score must remain I/O-free per ADR-001"
+            - pkg: "os/exec"
+              desc: "internal/score must remain I/O-free per ADR-001"
+            - pkg: "net"
+              desc: "internal/score must remain I/O-free per ADR-001"
+            - pkg: "io/ioutil"
+              desc: "internal/score must remain I/O-free per ADR-001"
+        complexity:
+          list-mode: strict
+          files:
+            - "**/internal/complexity/**"
+          allow:
+            - "$gostd"
+        coverage:
+          list-mode: strict
+          files:
+            - "**/internal/coverage/**"
+          allow:
+            - "$gostd"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - "github.com/sh4d3x-ai/crap4go"
+
+issues:
+  exclude-rules:
+    - text: 'Subprocess launched'
+      linters:
+        - gosec

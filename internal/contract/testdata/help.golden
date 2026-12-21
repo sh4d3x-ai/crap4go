@@ -1,0 +1,21 @@
+crap4go - CRAP-metric Go quality gate
+
+Usage:
+  crap4go analyze [flags] [patterns...]
+  crap4go check [flags]
+  crap4go init [--force]
+  crap4go version
+  crap4go --version
+
+Flags:
+  --config <path>       Config file (default crap4go.yaml if present)
+  --threshold <n>       Override crap.threshold
+  --coverprofile <path> Override coverage.profile
+  --run-tests           Run go test with a cover profile
+  --changed             Scope to changed files
+  --diff                Scope to lines changed since HEAD
+  --diff-base <ref>     Scope to lines changed since ref
+  --format <format>     console or json (default console)
+  --top <n>             Console tail limit (0 = all violations + top 10)
+  --help                Show this help
+  --version             Print build version

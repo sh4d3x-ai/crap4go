@@ -1,0 +1,232 @@
+package contract_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/sh4d3x-ai/crap4go/internal/cli"
+)
+
+func TestGoldenHelp(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := cli.Run([]string{"--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run(--help) code = %d, stderr = %s", code, stderr.String())
+	}
+	golden, err := os.ReadFile("testdata/help.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), golden) {
+		t.Fatalf("help differs from golden:\n got:\n%s\nwant:\n%s", stdout.String(), string(golden))
+	}
+}
+
+func TestE2EModuleJSONFixture(t *testing.T) {
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := filepath.Abs("../../testdata/e2e_module")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{"check", "--format", "json", "--coverprofile", "coverage.out"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("e2e Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	expected, err := os.ReadFile("expected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), expected) {
+		t.Fatalf("e2e JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
+	}
+}
+
+func TestContractStructure(t *testing.T) {
+	t.Parallel()
+
+	contract, err := os.ReadFile("../../docs/contracts/cli.md")
+	if err != nil {
+		t.Fatalf("read CLI contract: %v", err)
+	}
+
+	text := string(contract)
+	required := []string{
+		"## 1. Commands",
+		"`crap4go analyze [flags] [patterns...]`",
+		"`crap4go check [flags]`",
+		"`crap4go init [--force]`",
+		"`crap4go version` / `--version`",
+		"## 2. Flags (`analyze` and `check`)",
+		"--config",
+		"--threshold",
+		"--coverprofile",
+		"--run-tests",
+		"--changed",
+		"--diff",
+		"--diff-base",
+		"--format",
+		"--top",
+		"## 3. Config File (`crap4go.yaml`)",
+		"sources:",
+		"coverage:",
+		"## 4. Output Formats",
+		"### JSON Schema v1",
+		`"schema": 1`,
+		`"summary": {`,
+		`"entries": [`,
+		"## 5. Exit Codes",
+		"| `0` |",
+		"| `1` |",
+		"| `2` |",
+		"| `3` |",
+	}
+
+	for _, marker := range required {
+		if !strings.Contains(text, marker) {
+			t.Errorf("CLI contract missing marker %q", marker)
+		}
+	}
+
+	for _, path := range []string{"../../go.mod", "../../Makefile", "../../.golangci.yml", "../../crap4go.yaml"} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("required scaffold file %s missing: %v", path, err)
+		}
+	}
+
+	schema, example := extractContractJSONBlocks(t, text)
+	assertJSONTopLevelKeys(t, "JSON Schema v1", schema, "$schema", "$id", "properties")
+	assertJSONTopLevelKeys(t, "example JSON report", example, "schema", "summary", "entries")
+	assertYAMLConfig(t)
+}
+
+func assertYAMLConfig(t *testing.T) {
+	t.Helper()
+
+	yamlData, err := os.ReadFile("../../crap4go.yaml")
+	if err != nil {
+		t.Fatalf("read crap4go.yaml: %v", err)
+	}
+
+	var config map[string]any
+	if err := yaml.Unmarshal(yamlData, &config); err != nil {
+		t.Fatalf("parse crap4go.yaml: %v", err)
+	}
+
+	for _, key := range []string{"version", "threshold", "sources", "coverage"} {
+		if _, ok := config[key]; !ok {
+			t.Errorf("crap4go.yaml missing top-level key %q", key)
+		}
+	}
+	if got := config["version"]; got != 1 {
+		t.Errorf("crap4go.yaml version = %v, want 1", got)
+	}
+	if got := config["threshold"]; got != 30 {
+		t.Errorf("crap4go.yaml threshold = %v, want 30", got)
+	}
+
+	sources, ok := config["sources"].([]any)
+	if !ok {
+		t.Errorf("crap4go.yaml sources has type %T, want []any", config["sources"])
+	} else if len(sources) != 1 || sources[0] != "./..." {
+		t.Errorf("crap4go.yaml sources = %v, want [./...]", sources)
+	}
+
+	coverage, ok := config["coverage"].(map[string]any)
+	if !ok {
+		t.Errorf("crap4go.yaml coverage has type %T, want map[string]any", config["coverage"])
+	} else {
+		if got := coverage["profile"]; got != "coverage.out" {
+			t.Errorf("crap4go.yaml coverage.profile = %v, want coverage.out", got)
+		}
+		if got := coverage["run_tests"]; got != false {
+			t.Errorf("crap4go.yaml coverage.run_tests = %v, want false", got)
+		}
+		if got := coverage["required"]; got != true {
+			t.Errorf("crap4go.yaml coverage.required = %v, want true", got)
+		}
+		if got := coverage["missing"]; got != "zero" {
+			t.Errorf("crap4go.yaml coverage.missing = %v, want zero", got)
+		}
+	}
+}
+
+func extractContractJSONBlocks(t *testing.T, text string) (json.RawMessage, json.RawMessage) {
+	t.Helper()
+
+	const fence = "```json"
+	var blocks []json.RawMessage
+	remaining := text
+	for {
+		start := strings.Index(remaining, fence)
+		if start == -1 {
+			break
+		}
+		remaining = remaining[start+len(fence):]
+		end := strings.Index(remaining, "```")
+		if end == -1 {
+			t.Fatal("CLI contract has an unterminated fenced JSON block")
+		}
+
+		raw := json.RawMessage(strings.TrimSpace(remaining[:end]))
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			t.Fatalf("invalid fenced JSON block: %v", err)
+		}
+		blocks = append(blocks, raw)
+		remaining = remaining[end+3:]
+	}
+
+	if len(blocks) != 2 {
+		t.Fatalf("CLI contract has %d fenced JSON blocks, want 2", len(blocks))
+	}
+
+	var schema, example json.RawMessage
+	for _, block := range blocks {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(block, &object); err != nil {
+			t.Fatalf("invalid fenced JSON block: %v", err)
+		}
+		if _, ok := object["$schema"]; ok {
+			schema = block
+		}
+		if _, ok := object["schema"]; ok {
+			example = block
+		}
+	}
+	if len(schema) == 0 {
+		t.Fatal("CLI contract missing JSON Schema v1 fenced block")
+	}
+	if len(example) == 0 {
+		t.Fatal("CLI contract missing example JSON report fenced block")
+	}
+	return schema, example
+}
+
+func assertJSONTopLevelKeys(t *testing.T, name string, raw json.RawMessage, keys ...string) {
+	t.Helper()
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("%s is invalid JSON: %v", name, err)
+	}
+	for _, key := range keys {
+		if _, ok := object[key]; !ok {
+			t.Errorf("%s missing top-level key %q", name, key)
+		}
+	}
+}

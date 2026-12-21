@@ -1,0 +1,148 @@
+package score
+
+import (
+	"math"
+	"testing"
+)
+
+func TestEvaluate(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitInput{
+		{ID: "pkg.A", File: "a.go", Line: 10, Complexity: 7},
+		{ID: "pkg.B", File: "b.go", Line: 2, Complexity: 3},
+		{ID: "pkg.C", File: "c.go", Line: 1, Complexity: 2},
+		{ID: "pkg.D", File: "d.go", Line: 1, Complexity: 3},
+	}
+	stats := map[string]StatementStats{
+		"a.go:10": {Cov: 0.42},
+		"b.go:2":  {Cov: 1},
+		"d.go:1":  {Cov: 0},
+	}
+
+	got, err := Evaluate(units, stats, 10, MissingSkip)
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+
+	if len(got.Entries) != 3 {
+		t.Fatalf("Evaluate() entries = %d, want 3", len(got.Entries))
+	}
+	if got.Entries[0].ID != "pkg.A" {
+		t.Errorf("first entry = %q, want pkg.A", got.Entries[0].ID)
+	}
+	if got.Entries[1].ID != "pkg.D" {
+		t.Errorf("second entry = %q, want pkg.D", got.Entries[1].ID)
+	}
+	for _, entry := range got.Entries {
+		if entry.ID == "pkg.A" {
+			want := 49*(1-0.42)*(1-0.42)*(1-0.42) + 7
+			if math.Abs(entry.CRAP-want) > 1e-12 {
+				t.Errorf("pkg.A CRAP = %v, want %v", entry.CRAP, want)
+			}
+			if entry.Violation != (want > 10) {
+				t.Errorf("pkg.A violation = %v, want %v", entry.Violation, want > 10)
+			}
+		}
+	}
+	if got.Summary.Violations != 2 {
+		t.Errorf("violations = %d, want 2", got.Summary.Violations)
+	}
+}
+
+func TestEvaluateMissingPoliciesAndStrictThreshold(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitInput{
+		{ID: "Missing", File: "a.go", Line: 1, Complexity: 1},
+		{ID: "Boundary", File: "b.go", Line: 1, Complexity: 4},
+	}
+
+	zero, err := Evaluate(units, nil, 20, MissingZero)
+	if err != nil {
+		t.Fatalf("Evaluate() zero policy error = %v", err)
+	}
+	if len(zero.Entries) != 2 {
+		t.Fatalf("zero policy entries = %d, want 2", len(zero.Entries))
+	}
+	for _, entry := range zero.Entries {
+		if entry.Coverage != 0 && entry.ID == "Missing" {
+			t.Errorf("missing coverage = %v, want 0", entry.Coverage)
+		}
+	}
+
+	skip, err := Evaluate(units, nil, 20, MissingSkip)
+	if err != nil {
+		t.Fatalf("Evaluate() skip policy error = %v", err)
+	}
+	if len(skip.Entries) != 0 {
+		t.Errorf("skip policy entries = %d, want 0", len(skip.Entries))
+	}
+
+	boundaryStats := map[string]StatementStats{"b.go:1": {Cov: 0.5}}
+	boundary, err := Evaluate(units[1:], boundaryStats, 6, MissingZero)
+	if err != nil {
+		t.Fatalf("Evaluate() boundary error = %v", err)
+	}
+	if boundary.Entries[0].Violation {
+		t.Error("strict threshold incorrectly marked equality as violation")
+	}
+}
+
+func TestEvaluateSameIDInDifferentFilesUsesDistinctCoverage(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitInput{
+		{ID: "pkg.Twin", File: "foo_linux.go", Line: 10, Complexity: 5},
+		{ID: "pkg.Twin", File: "foo_windows.go", Line: 10, Complexity: 5},
+	}
+	stats := map[string]StatementStats{
+		"foo_linux.go:10":   {Cov: 1},
+		"foo_windows.go:10": {Cov: 0},
+	}
+
+	got, err := Evaluate(units, stats, 10, MissingSkip)
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	if len(got.Entries) != 2 {
+		t.Fatalf("Evaluate() entries = %d, want 2", len(got.Entries))
+	}
+	var linux, windows Entry
+	for _, entry := range got.Entries {
+		if entry.File == "foo_linux.go" {
+			linux = entry
+		}
+		if entry.File == "foo_windows.go" {
+			windows = entry
+		}
+	}
+	if linux.Coverage != 1 {
+		t.Errorf("linux coverage = %v, want 1", linux.Coverage)
+	}
+	if windows.Coverage != 0 {
+		t.Errorf("windows coverage = %v, want 0", windows.Coverage)
+	}
+	if linux.CRAP == windows.CRAP {
+		t.Errorf("same-ID twins unexpectedly have identical CRAP: %v", linux.CRAP)
+	}
+}
+
+func TestEvaluateRejectsInvalidCoverage(t *testing.T) {
+	t.Parallel()
+
+	for name, cov := range map[string]float64{
+		"NaN":      math.NaN(),
+		"negative": -0.01,
+		"greater":  1.01,
+	} {
+		t.Run(name, func(t *testing.T) {
+			units := []UnitInput{{ID: "pkg.F", File: "f.go", Line: 1, Complexity: 1}}
+			stats := map[string]StatementStats{"f.go:1": {Cov: cov}}
+			_, err := Evaluate(units, stats, 10, MissingZero)
+			if err == nil {
+				t.Fatal("Evaluate() error = nil, want invalid coverage error")
+			}
+		})
+	}
+}
