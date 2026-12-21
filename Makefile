@@ -31,4 +31,4 @@ contract:
 build:
 	$(GO) build -trimpath ./...
 
-check: fmt-check lint vuln test contract build
+check: fmt-check lint vuln test selfcheck contract build

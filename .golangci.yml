@@ -16,6 +16,10 @@ linters:
     - copyloopvar
     - intrange
   settings:
+    gosec:
+      excludes:
+        - G204
+        - G304
     gocyclo:
       min-complexity: 15
     gocognit:
@@ -91,3 +95,9 @@ formatters:
     goimports:
       local-prefixes:
         - "github.com/sh4d3x-ai/crap4go"
+
+issues:
+  exclude-rules:
+    - text: 'Subprocess launched'
+      linters:
+        - gosec

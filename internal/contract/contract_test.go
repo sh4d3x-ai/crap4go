@@ -1,13 +1,60 @@
 package contract_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sh4d3x-ai/crap4go/internal/cli"
 )
+
+func TestGoldenHelp(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := cli.Run([]string{"--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("Run(--help) code = %d, stderr = %s", code, stderr.String())
+	}
+	golden, err := os.ReadFile("testdata/help.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), golden) {
+		t.Fatalf("help differs from golden:\n got:\n%s\nwant:\n%s", stdout.String(), string(golden))
+	}
+}
+
+func TestE2EModuleJSONFixture(t *testing.T) {
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := filepath.Abs("../../testdata/e2e_module")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{"check", "--format", "json", "--coverprofile", "coverage.out"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("e2e Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	expected, err := os.ReadFile("expected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), expected) {
+		t.Fatalf("e2e JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
+	}
+}
 
 func TestContractStructure(t *testing.T) {
 	t.Parallel()
