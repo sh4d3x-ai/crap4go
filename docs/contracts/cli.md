@@ -30,6 +30,8 @@ Precedence: `flag -> config -> default`. Unknown flags or unknown config keys ex
 ## 3. Config File (`crap4go.yaml`)
 
 ```yaml
+version: 1
+threshold: 30
 sources: ["./..."]
 exclude:
   - "**/*_test.go"
@@ -78,6 +80,51 @@ coverage:
 ```
 
 Sort order: `crap` descending, `file` ascending, `line` ascending, `id` ascending.
+
+### JSON Schema v1
+
+The JSON document validates against JSON Schema draft 2020-12:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crap4go.dev/schemas/report/v1.json",
+  "type": "object",
+  "required": ["schema", "threshold", "summary", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "threshold": { "type": "number", "minimum": 0 },
+    "summary": {
+      "type": "object",
+      "required": ["functions", "violations", "max_crap"],
+      "additionalProperties": false,
+      "properties": {
+        "functions": { "type": "integer", "minimum": 0 },
+        "violations": { "type": "integer", "minimum": 0 },
+        "max_crap": { "type": "number", "minimum": 0 }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "line", "complexity", "coverage", "crap", "violation"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "complexity": { "type": "integer", "minimum": 1 },
+          "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
+          "crap": { "type": "number", "minimum": 0 },
+          "violation": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}
+```
 
 ## 5. Exit Codes
 
