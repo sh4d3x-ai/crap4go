@@ -49,6 +49,7 @@ on stderr, and is used only when `crap.threshold` is omitted. When both keys are
 explicitly set, `crap.threshold` takes precedence. Relative
 `--config` and `--coverprofile` paths are resolved from the current directory
 first and then from the Go module root; absolute paths are used as-is.
+When an existing configured coverage profile is older than any analyzed source file, stderr emits one deterministic warning: `warning: coverage profile %s is older than analyzed source (%s); re-run tests to refresh`. The profile path is module-relative when it is inside the module, or the profile base name when it is outside the module or `filepath.Rel` fails; the source path is the first lexicographically sorted stale module-relative source path. No timestamps or absolute paths are printed. This warning does not affect stdout or the exit code, and `--run-tests` does not emit it because it generates a fresh temporary profile.
 
 ## 3. Config File (`crap4go.yaml`)
 

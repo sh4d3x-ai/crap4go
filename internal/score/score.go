@@ -30,6 +30,7 @@ type UnitInput struct {
 	ID         string
 	File       string
 	Line       int
+	Col        int
 	Complexity int
 }
 
@@ -156,7 +157,11 @@ func summarizeEntries(entries []Entry) Summary {
 }
 
 func evaluateUnit(unit UnitInput, stats map[string]StatementStats, threshold float64, policy MissingPolicy) (Entry, *UnknownEntry, error) {
-	stat, found := stats[fmt.Sprintf("%s:%d", unit.File, unit.Line)]
+	key := fmt.Sprintf("%s:%d", unit.File, unit.Line)
+	if unit.Col > 0 {
+		key = fmt.Sprintf("%s:%d:%d", unit.File, unit.Line, unit.Col)
+	}
+	stat, found := stats[key]
 	if !found {
 		if policy == MissingSkip {
 			return Entry{}, &UnknownEntry{ID: unit.ID, File: unit.File, Line: unit.Line}, nil

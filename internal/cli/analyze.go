@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/sh4d3x-ai/crap4go/internal/complexity"
@@ -159,7 +161,7 @@ func executeAnalysis(command, root string, fsys fs.FS, cfg config.Config, opts c
 	if code != 0 {
 		return code
 	}
-	blocks, code := loadCoverageBlocks(root, cfg, generatedProfile, modulePath, stderr)
+	blocks, code := loadCoverageBlocks(root, cfg, generatedProfile, modulePath, units, stderr)
 	if code != 0 {
 		return code
 	}
@@ -206,11 +208,11 @@ func applyGitScope(root string, opts cliOptions, units []complexity.Unit, runner
 	return units, 0
 }
 
-func loadCoverageBlocks(root string, cfg config.Config, generatedProfile, modulePath string, stderr io.Writer) ([]coverage.Block, int) {
+func loadCoverageBlocks(root string, cfg config.Config, generatedProfile, modulePath string, units []complexity.Unit, stderr io.Writer) ([]coverage.Block, int) {
 	if generatedProfile != "" {
 		return parseGeneratedCoverage(generatedProfile, modulePath, stderr)
 	}
-	return parseConfiguredCoverage(root, cfg, modulePath, stderr)
+	return parseConfiguredCoverage(root, cfg, modulePath, units, stderr)
 }
 
 func parseGeneratedCoverage(generatedProfile, modulePath string, stderr io.Writer) ([]coverage.Block, int) {
@@ -227,7 +229,7 @@ func parseGeneratedCoverage(generatedProfile, modulePath string, stderr io.Write
 	return blocks, 0
 }
 
-func parseConfiguredCoverage(root string, cfg config.Config, modulePath string, stderr io.Writer) ([]coverage.Block, int) {
+func parseConfiguredCoverage(root string, cfg config.Config, modulePath string, units []complexity.Unit, stderr io.Writer) ([]coverage.Block, int) {
 	profilePath := resolveUserPath(root, cfg.Coverage.Profile)
 	profile, err := os.ReadFile(profilePath)
 	if err != nil {
@@ -237,12 +239,53 @@ func parseConfiguredCoverage(root string, cfg config.Config, modulePath string, 
 		}
 		return nil, 0
 	}
+	warnStaleProfile(root, profilePath, units, stderr)
 	blocks, err := coverage.ParseProfile(strings.NewReader(string(profile)), modulePath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
 		return nil, 3
 	}
 	return blocks, 0
+}
+
+func profileWarningPath(root, profilePath string, rel func(string, string) (string, error)) string {
+	relPath, err := rel(root, profilePath)
+	if err != nil {
+		return filepath.Base(profilePath)
+	}
+	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		return filepath.Base(profilePath)
+	}
+	if relPath == "." {
+		return filepath.Base(profilePath)
+	}
+	return filepath.ToSlash(relPath)
+}
+
+func warnStaleProfile(root, profilePath string, units []complexity.Unit, stderr io.Writer) {
+	profileInfo, err := os.Stat(profilePath)
+	if err != nil {
+		return
+	}
+	profileDisplay := profileWarningPath(root, profilePath, filepath.Rel)
+	staleFiles := make(map[string]struct{})
+	for _, unit := range units {
+		file := filepath.ToSlash(unit.File)
+		staleFiles[file] = struct{}{}
+	}
+	files := make([]string, 0, len(staleFiles))
+	for file := range staleFiles {
+		files = append(files, file)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		sourcePath := filepath.Join(root, filepath.FromSlash(file))
+		sourceInfo, statErr := os.Stat(sourcePath)
+		if statErr == nil && sourceInfo.ModTime().After(profileInfo.ModTime()) {
+			_, _ = fmt.Fprintf(stderr, "warning: coverage profile %s is older than analyzed source (%s); re-run tests to refresh\n", profileDisplay, file)
+			return
+		}
+	}
 }
 
 func scoreAndWrite(command string, units []complexity.Unit, blocks []coverage.Block, cfg config.Config, opts cliOptions, stdout, stderr io.Writer) int {
@@ -287,10 +330,11 @@ func scoreInputs(units []complexity.Unit) ([]coverage.UnitRange, []score.UnitInp
 	unitInputs := make([]score.UnitInput, 0, len(units))
 	for _, unit := range units {
 		unitRanges = append(unitRanges, coverage.UnitRange{
-			ID: unit.ID, File: unit.File, Line: unit.Line, EndLine: unit.EndLine,
+			ID: unit.ID, File: unit.File, Line: unit.Line, StartLine: unit.Line,
+			StartCol: unit.Col, EndLine: unit.EndLine, EndCol: unit.EndCol,
 		})
 		unitInputs = append(unitInputs, score.UnitInput{
-			ID: unit.ID, File: unit.File, Line: unit.Line, Complexity: unit.Complexity,
+			ID: unit.ID, File: unit.File, Line: unit.Line, Col: unit.Col, Complexity: unit.Complexity,
 		})
 	}
 	return unitRanges, unitInputs
