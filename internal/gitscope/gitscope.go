@@ -287,11 +287,19 @@ func gitPrefix(ctx context.Context, r Runner, dir string) (string, error) {
 }
 
 func gitDiff(ctx context.Context, r Runner, dir, baseRef string) ([]byte, error) {
+	resolvedOut, err := r.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", baseRef+"^{commit}")
+	if err != nil {
+		return nil, fmt.Errorf("git scope resolve diff base %q: %w", baseRef, err)
+	}
+	resolved := strings.TrimSpace(string(resolvedOut))
+	if resolved == "" {
+		return nil, fmt.Errorf("git scope resolve diff base %q: empty commit SHA", baseRef)
+	}
 	args := []string{
 		"-c", "core.quotePath=false",
 		"diff", "--no-color", "--no-ext-diff",
 		"--src-prefix=a/", "--dst-prefix=b/",
-		"--unified=0", baseRef, "--",
+		"--unified=0", "--end-of-options", resolved, "--",
 	}
 	out, err := r.Run(ctx, dir, args...)
 	if err != nil {
@@ -318,6 +326,9 @@ func diffBaseRef(baseRef string) string {
 func ChangedLines(ctx context.Context, r Runner, dir, baseRef string) (map[string][]LineRange, error) {
 	if r == nil {
 		return nil, fmt.Errorf("git scope: nil runner")
+	}
+	if strings.HasPrefix(strings.TrimSpace(baseRef), "-") {
+		return nil, fmt.Errorf("git scope: diff base must not start with '-'")
 	}
 	if err := validateGitRepo(ctx, r, dir); err != nil {
 		return nil, err

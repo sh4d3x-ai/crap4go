@@ -184,6 +184,9 @@ func validate(cfg Config) error {
 		if strings.TrimSpace(source) == "" {
 			return fmt.Errorf("sources entries must not be empty")
 		}
+		if strings.HasPrefix(strings.TrimSpace(source), "-") {
+			return fmt.Errorf("sources entries must not start with '-'")
+		}
 	}
 	return nil
 }

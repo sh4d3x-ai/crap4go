@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -53,6 +54,54 @@ func TestE2EModuleJSONFixture(t *testing.T) {
 	}
 	if !bytes.Equal(stdout.Bytes(), expected) {
 		t.Fatalf("e2e JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
+	}
+}
+
+func TestReleaseSupplyChainWorkflow(t *testing.T) {
+	t.Parallel()
+	fullSHAPattern := regexp.MustCompile(`@[0-9a-f]{40}(?:\s+#.*)?$`)
+
+	for _, name := range []string{"ci.yml", "release.yml"} {
+		path := filepath.Join("../../.github/workflows", name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read workflow %s: %v", name, err)
+		}
+		for lineNumber, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "uses:") {
+				continue
+			}
+			ref := strings.TrimSpace(strings.TrimPrefix(trimmed, "uses:"))
+			if !fullSHAPattern.MatchString(ref) {
+				t.Errorf("%s:%d action is not pinned to a full commit SHA: %q", name, lineNumber+1, ref)
+			}
+		}
+	}
+
+	releaseData, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseText := string(releaseData)
+	if !strings.Contains(releaseText, "version: 'v2.20.6'") {
+		t.Error("release workflow must pin GoReleaser to exact version v2.20.6")
+	}
+	ciData, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ciData), "version: 'v2.20.6'") {
+		t.Error("CI workflow must pin GoReleaser to exact version v2.20.6")
+	}
+	if !strings.Contains(releaseText, "actions/attest-build-provenance@") {
+		t.Error("release workflow missing build provenance attestation")
+	}
+	if !strings.Contains(releaseText, "subject-path:") || !strings.Contains(releaseText, "dist/checksums.txt") {
+		t.Error("release provenance does not cover release artifacts and checksums")
+	}
+	if !strings.Contains(releaseText, "id-token: write") {
+		t.Error("release job missing id-token permission for provenance")
 	}
 }
 
