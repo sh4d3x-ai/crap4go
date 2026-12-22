@@ -195,6 +195,9 @@ func TestReleaseSupplyChainWorkflow(t *testing.T) {
 	if !strings.Contains(releaseText, "actions/attest-build-provenance@") {
 		t.Error("release workflow missing build provenance attestation")
 	}
+	if !strings.Contains(releaseText, "if: ${{ !github.event.repository.private }}\n        uses: actions/attest-build-provenance@") {
+		t.Error("attestation must be skipped for private repositories, which do not support it")
+	}
 	if !strings.Contains(releaseText, "subject-path:") || !strings.Contains(releaseText, "dist/checksums.txt") {
 		t.Error("release provenance does not cover release artifacts and checksums")
 	}
