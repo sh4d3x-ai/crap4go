@@ -2,12 +2,185 @@ package complexity
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+func TestAnalyzeErrNoMatchingFiles(t *testing.T) {
+	t.Parallel()
+
+	_, err := Analyze(fstest.MapFS{
+		"p/a.go": &fstest.MapFile{Data: []byte("package p\nfunc F() {}\n")},
+	}, "example.com/p", Options{Sources: []string{"./typo/..."}})
+	if !errors.Is(err, ErrNoMatchingFiles) {
+		t.Fatalf("Analyze() error = %v, want ErrNoMatchingFiles", err)
+	}
+}
+
+func TestAnalyzePositionalPatternsReplaceSources(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"a/a.go": &fstest.MapFile{Data: []byte("package a\nfunc A() {}\n")},
+		"b/b.go": &fstest.MapFile{Data: []byte("package b\nfunc B() {}\n")},
+	}
+	units, err := Analyze(files, "example.com/root", Options{
+		Sources:  []string{"./..."},
+		Patterns: []string{"./a"},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 1 || units[0].File != "a/a.go" {
+		t.Fatalf("Analyze() units = %v, want only a/a.go", units)
+	}
+}
+
+func TestAnalyzeTrailingSlashPattern(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"internal/cli/a.go": &fstest.MapFile{Data: []byte("package cli\nfunc A() {}\n")},
+	}
+	units, err := Analyze(files, "example.com/root", Options{Patterns: []string{"./internal/cli/"}})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 1 || units[0].File != "internal/cli/a.go" {
+		t.Fatalf("Analyze() units = %v, want internal/cli/a.go", units)
+	}
+}
+
+func TestAnalyzeBackslashPattern(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"internal/cli/a.go": &fstest.MapFile{Data: []byte("package cli\nfunc A() {}\n")},
+	}
+	units, err := Analyze(files, "example.com/root", Options{
+		Sources:  []string{`.\internal\cli`},
+		Exclude:  []string{`vendor\**`},
+		Patterns: nil,
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 1 || units[0].File != "internal/cli/a.go" {
+		t.Fatalf("Analyze() units = %v, want internal/cli/a.go", units)
+	}
+}
+
+func TestAnalyzeDotPatternsSelectWholeModule(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"root.go":       &fstest.MapFile{Data: []byte("package root\nfunc Root() {}\n")},
+		"internal/a.go": &fstest.MapFile{Data: []byte("package internal\nfunc A() {}\n")},
+	}
+	for _, pattern := range []string{".", "./", `.\`} {
+		t.Run(pattern, func(t *testing.T) {
+			units, err := Analyze(files, "example.com/root", Options{Patterns: []string{pattern}})
+			if err != nil {
+				t.Fatalf("Analyze() error = %v", err)
+			}
+			if len(units) != 2 {
+				t.Fatalf("Analyze() units = %v, want whole module", units)
+			}
+		})
+	}
+}
+
+func TestAnalyzeMalformedPattern(t *testing.T) {
+	t.Parallel()
+
+	_, err := Analyze(fstest.MapFS{
+		"p/a.go": &fstest.MapFile{Data: []byte("package p\nfunc F() {}\n")},
+	}, "example.com/root", Options{Patterns: []string{"["}})
+	if err == nil {
+		t.Fatal("Analyze() error = nil, want malformed pattern error")
+	}
+	if !errors.Is(err, ErrInvalidPattern) {
+		t.Fatalf("Analyze() error = %v, want ErrInvalidPattern", err)
+	}
+}
+
+func TestAnalyzeDoublestarPatterns(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"internal/mocks/x.go":     &fstest.MapFile{Data: []byte("package mocks\nfunc X() {}\n")},
+		"internal/mocks/a/b/m.go": &fstest.MapFile{Data: []byte("package mocks\nfunc M() {}\n")},
+		"a/c.go":                  &fstest.MapFile{Data: []byte("package a\nfunc C() {}\n")},
+		"a/x/y/c.go":              &fstest.MapFile{Data: []byte("package a\nfunc DeepC() {}\n")},
+		"pkg/sub/f.go":            &fstest.MapFile{Data: []byte("package sub\nfunc F() {}\n")},
+		"pkg/x/sub/f.go":          &fstest.MapFile{Data: []byte("package sub\nfunc DeepF() {}\n")},
+	}
+	units, err := Analyze(files, "example.com/root", Options{
+		Sources: []string{"pkg/**/sub/*.go"},
+		Exclude: []string{"internal/mocks/**", "a/**/c.go"},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 2 {
+		t.Fatalf("Analyze() units = %v, want two pkg units", units)
+	}
+}
+
+func TestAnalyzeSkipsNestedGoMod(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"go.mod":     &fstest.MapFile{Data: []byte("module example.com/root\n")},
+		"p/a.go":     &fstest.MapFile{Data: []byte("package p\nfunc A() {}\n")},
+		"sub/go.mod": &fstest.MapFile{Data: []byte("module example.com/sub\n")},
+		"sub/p/s.go": &fstest.MapFile{Data: []byte("package p\nfunc S() {}\n")},
+	}
+	units, err := Analyze(files, "example.com/root", Options{})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 1 || units[0].File != "p/a.go" {
+		t.Fatalf("Analyze() units = %v, want only root p/a.go", units)
+	}
+}
+
+func TestSameLineFunctionsAndVarLiteralsHaveDistinctColumns(t *testing.T) {
+	t.Parallel()
+
+	src := "package p\nfunc a() int { return 1 }; func b() int { return 2 }\nvar f = func() int { return 3 }; var g = func() int { return 4 }\n"
+	units, err := Analyze(fstest.MapFS{"p.go": &fstest.MapFile{Data: []byte(src)}}, "example.com/p", Options{})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 4 {
+		t.Fatalf("Analyze() units = %v, want 4", units)
+	}
+	seen := make(map[string]Unit)
+	for _, unit := range units {
+		seen[unit.ID] = unit
+	}
+	for _, id := range []string{"example.com/p.a", "example.com/p.b", "f", "g"} {
+		unit, ok := seen[id]
+		if !ok {
+			t.Errorf("missing unit %q", id)
+			continue
+		}
+		if unit.Col <= 0 || unit.EndCol <= 0 {
+			t.Errorf("unit %q columns = %d,%d, want positive", id, unit.Col, unit.EndCol)
+		}
+	}
+	if seen["example.com/p.a"].Col == seen["example.com/p.b"].Col {
+		t.Errorf("same-line functions have identical columns: %+v", units)
+	}
+	if seen["f"].Col == seen["g"].Col {
+		t.Errorf("same-line var literals have identical columns: %+v", units)
+	}
+}
 
 func TestAnalyzeCountingRules(t *testing.T) {
 	t.Parallel()
@@ -83,11 +256,8 @@ func TestAnalyzeExclusionsAndCollections(t *testing.T) {
 	}
 
 	empty, err := Analyze(fstest.MapFS{}, "example.com/p", Options{})
-	if err != nil {
-		t.Fatalf("Analyze(empty) error = %v", err)
-	}
-	if len(empty) != 0 {
-		t.Fatalf("Analyze(empty) = %v, want []", empty)
+	if !errors.Is(err, ErrNoMatchingFiles) {
+		t.Fatalf("Analyze(empty) = %v, %v, want ErrNoMatchingFiles", empty, err)
 	}
 }
 
@@ -187,8 +357,8 @@ func TestSourceSelectedPatterns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze(dot) error = %v", err)
 	}
-	if len(root) != 1 || root[0].ID != "example.com/p.Root" {
-		t.Fatalf("Analyze(dot) = %v, want only root package", root)
+	if len(root) != 2 {
+		t.Fatalf("Analyze(dot) = %v, want whole module", root)
 	}
 
 	emptyExclude, err := Analyze(files, "example.com/p", Options{Exclude: []string{""}})
@@ -237,8 +407,8 @@ func TestAnalyzeSkipsNonGoBeforeRead(t *testing.T) {
 func TestBenchmarkFixtureHandVerified(t *testing.T) {
 	t.Parallel()
 
-	fsys := osDirFS("../../testdata")
-	units, err := Analyze(fsys, "fixture.local", Options{Sources: []string{"./complexity_basic"}})
+	fsys := osDirFS("../../testdata/complexity_basic")
+	units, err := Analyze(fsys, "fixture.local/complexity_basic", Options{})
 	if err != nil {
 		t.Fatalf("Analyze(fixture) error = %v", err)
 	}

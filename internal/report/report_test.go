@@ -92,6 +92,82 @@ func TestWriteJSONEmptyEntriesAndDeterminism(t *testing.T) {
 	}
 }
 
+func TestWriteJSONUncoveredUnknown(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		UncoveredUnknown: []score.UnknownEntry{
+			{ID: "pkg.Z", File: "z.go", Line: 9},
+			{ID: "pkg.A", File: "a.go", Line: 12},
+		},
+	}
+	var first, second bytes.Buffer
+	if err := Write(&first, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write() first error = %v", err)
+	}
+	res.UncoveredUnknown[0], res.UncoveredUnknown[1] = res.UncoveredUnknown[1], res.UncoveredUnknown[0]
+	if err := Write(&second, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write() second error = %v", err)
+	}
+	if !bytes.Equal(first.Bytes(), second.Bytes()) {
+		t.Errorf("JSON with uncovered_unknown is not deterministic:\nfirst:\n%s\nsecond:\n%s", first.Bytes(), second.Bytes())
+	}
+
+	var document map[string]any
+	if err := json.Unmarshal(first.Bytes(), &document); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	unknown := document["uncovered_unknown"].([]any)
+	if got := unknown[0].(map[string]any)["id"]; got != "pkg.A" {
+		t.Errorf("first uncovered unknown id = %v, want pkg.A", got)
+	}
+
+	res.UncoveredUnknown = nil
+	var empty bytes.Buffer
+	if err := Write(&empty, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write() empty error = %v", err)
+	}
+	if strings.Contains(empty.String(), "uncovered_unknown") {
+		t.Errorf("empty uncovered_unknown was not omitted: %s", empty.String())
+	}
+}
+
+func TestWriteConsoleUncoveredUnknown(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		UncoveredUnknown: []score.UnknownEntry{
+			{ID: "pkg.Z", File: "z.go", Line: 9},
+			{ID: "pkg.A", File: "example.com/m/p.F", Line: 12},
+		},
+		Summary: score.Summary{},
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, res, WriteOptions{Format: FormatConsole}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	text := buf.String()
+	if !strings.Contains(text, "uncovered-unknown: pkg.A · example.com/m/p.F:12") {
+		t.Errorf("console missing uncovered-unknown line:\n%s", text)
+	}
+	if strings.Index(text, "pkg.A") > strings.Index(text, "pkg.Z") {
+		t.Errorf("console uncovered_unknown order is not deterministic:\n%s", text)
+	}
+
+	res.UncoveredUnknown = nil
+	buf.Reset()
+	if err := Write(&buf, res, WriteOptions{Format: FormatConsole}); err != nil {
+		t.Fatalf("Write() empty error = %v", err)
+	}
+	if strings.Contains(buf.String(), "uncovered-unknown") {
+		t.Errorf("console unexpectedly printed empty uncovered_unknown:\n%s", buf.String())
+	}
+}
+
 func TestWriteConsoleViolationsAndTop(t *testing.T) {
 	t.Parallel()
 

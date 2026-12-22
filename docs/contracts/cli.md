@@ -26,6 +26,16 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+Positional `[patterns...]` replace config `sources` for both source analysis and
+`--run-tests`; if omitted, config `sources` are used. `**` matches zero or more
+path segments in `exclude` and `sources`/positional patterns (for example,
+`internal/mocks/**` and `a/**/c.go`). Subdirectories below the module root with
+their own `go.mod` are skipped. `.` and `./` select the whole module.
+Matching zero analyzable `.go` files
+exits `2`; the diagnostic names the selection and notes that nested modules are
+skipped. A malformed source or exclude pattern exits `2`. Positional patterns,
+`sources`, and `exclude` accept `/` or `\` as path separators. empty `--changed`/`--diff*` on a valid source selection exits `0`.
+`--diff` compares the working tree against `HEAD`; `--diff-base <ref>` compares the working tree against `git merge-base <ref> HEAD`. Both include all functions in untracked, non-ignored `.go` files and select functions containing deletion-only hunks without selecting unrelated neighbours.
 Positional patterns and `--diff-base` values that start with `-` are usage errors and exit `2`.
 `crap4go init` and `crap4go init --force` refuse to write through a symlinked
 `crap4go.yaml` and exit `2`.
@@ -39,6 +49,7 @@ on stderr, and is used only when `crap.threshold` is omitted. When both keys are
 explicitly set, `crap.threshold` takes precedence. Relative
 `--config` and `--coverprofile` paths are resolved from the current directory
 first and then from the Go module root; absolute paths are used as-is.
+When an existing configured coverage profile is older than any analyzed source file, stderr emits one deterministic warning: `warning: coverage profile %s is older than analyzed source (%s); re-run tests to refresh`. The profile path is module-relative when it is inside the module, or the profile base name when it is outside the module or `filepath.Rel` fails; the source path is the first lexicographically sorted stale module-relative source path. No timestamps or absolute paths are printed. This warning does not affect stdout or the exit code, and `--run-tests` does not emit it because it generates a fresh temporary profile.
 
 ## 3. Config File (`crap4go.yaml`)
 
@@ -64,9 +75,11 @@ coverage:
 - Table columns: `CRAP · comp · cov% · function · file:line` (violations first).
 - Summary line: `N functions, M violations, max CRAP X (threshold T)`.
 - ANSI color only when `stdout` is a TTY and `NO_COLOR` is unset.
+- With `coverage.missing: skip`, print each omitted unit after the summary line as `uncovered-unknown: <id> · <file>:<line>`.
 
 ### JSON (`--format json`)
 `stdout` carries only this JSON document; diagnostics go to `stderr`.
+When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array lists omitted units as `{"id","file","line"}` objects. It is omitted when no units are skipped, and its entries are sorted by `file`, `line`, and `id`.
 
 ```json
 {
@@ -86,6 +99,13 @@ coverage:
       "coverage": 0.42,
       "crap": 17.1,
       "violation": false
+    }
+  ],
+  "uncovered_unknown": [
+    {
+      "id": "example.com/m/pkg.Skip",
+      "file": "pkg/skip.go",
+      "line": 8
     }
   ]
 }
@@ -133,6 +153,19 @@ The JSON document validates against JSON Schema draft 2020-12:
           "violation": { "type": "boolean" }
         }
       }
+    },
+    "uncovered_unknown": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "line"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 }
+        }
+      }
     }
   }
 }
@@ -144,5 +177,5 @@ The JSON document validates against JSON Schema draft 2020-12:
 | :--- | :--- |
 | `0` | Success, no violations. |
 | `1` | Gate failed (at least one function has `CRAP > threshold`). |
-| `2` | Usage or config error (unknown flag/key, invalid value, `--changed`/`--diff*` outside git repo). |
+| `2` | Usage or config error (unknown flag/key, invalid value, matching zero analyzable files, `--changed`/`--diff*` outside git repo). |
 | `3` | Analysis error (Go parse failure, required coverage profile missing, `go test` failed under `--run-tests`). |

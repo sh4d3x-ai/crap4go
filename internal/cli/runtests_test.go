@@ -53,6 +53,7 @@ func TestRunTestsInvokedOnlyWhenRequested(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("read-only code = %d, stderr=%s", code, errOut.String())
 	}
+
 	if readOnlyRunner.called {
 		t.Fatal("test runner called without --run-tests")
 	}
@@ -78,6 +79,31 @@ func TestRunTestsInvokedOnlyWhenRequested(t *testing.T) {
 	}
 	if len(runRunner.args) == 0 || runRunner.args[0] != "test" {
 		t.Fatalf("test runner args = %v", runRunner.args)
+	}
+}
+
+func TestPositionalPatternNarrowsAnalysisAndRunTests(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.Mkdir("a", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("a/a.go", []byte("package a\nfunc A() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeTestRunner{}
+	var out, errOut bytes.Buffer
+	code := RunWithRunner([]string{"analyze", "--run-tests", "--format", "json", "./a"}, &out, &errOut, nil, runner)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if !runner.called {
+		t.Fatal("go test runner was not called")
+	}
+	if !containsArg(runner.args, "./a") {
+		t.Fatalf("go test args = %v, want ./a", runner.args)
+	}
+	if strings.Contains(out.String(), "example.com/test/p.") {
+		t.Fatalf("stdout analyzed source outside ./a: %s", out.String())
 	}
 }
 

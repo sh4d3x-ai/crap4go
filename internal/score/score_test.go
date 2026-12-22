@@ -5,6 +5,31 @@ import (
 	"testing"
 )
 
+func TestEvaluateSameLineDistinctCol(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitInput{
+		{ID: "pkg.A", File: "a.go", Line: 2, Col: 1, Complexity: 1},
+		{ID: "pkg.B", File: "a.go", Line: 2, Col: 28, Complexity: 1},
+	}
+	stats := map[string]StatementStats{
+		"a.go:2:1":  {Cov: 1},
+		"a.go:2:28": {Cov: 0},
+	}
+	got, err := Evaluate(units, stats, 10, MissingZero)
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	for _, entry := range got.Entries {
+		if entry.ID == "pkg.A" && entry.Coverage != 1 {
+			t.Errorf("pkg.A coverage = %v, want 1", entry.Coverage)
+		}
+		if entry.ID == "pkg.B" && entry.Coverage != 0 {
+			t.Errorf("pkg.B coverage = %v, want 0", entry.Coverage)
+		}
+	}
+}
+
 func TestEvaluate(t *testing.T) {
 	t.Parallel()
 
@@ -86,6 +111,42 @@ func TestEvaluateMissingPoliciesAndStrictThreshold(t *testing.T) {
 	}
 	if boundary.Entries[0].Violation {
 		t.Error("strict threshold incorrectly marked equality as violation")
+	}
+}
+
+func TestEvaluateMissingSkipRecordsUncoveredUnknown(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitInput{
+		{ID: "pkg.Z", File: "z.go", Line: 9, Complexity: 10},
+		{ID: "pkg.A", File: "a.go", Line: 12, Complexity: 10},
+		{ID: "pkg.B", File: "a.go", Line: 12, Complexity: 10},
+		{ID: "pkg.M", File: "m.go", Line: 3, Complexity: 10},
+	}
+
+	got, err := Evaluate(units, nil, 30, MissingSkip)
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	if len(got.Entries) != 0 {
+		t.Errorf("Entries = %d, want 0", len(got.Entries))
+	}
+	if got.Summary.Functions != 0 || got.Summary.Violations != 0 || got.Summary.MaxCRAP != 0 {
+		t.Errorf("Summary = %+v, want zero summary", got.Summary)
+	}
+	want := []UnknownEntry{
+		{ID: "pkg.A", File: "a.go", Line: 12},
+		{ID: "pkg.B", File: "a.go", Line: 12},
+		{ID: "pkg.M", File: "m.go", Line: 3},
+		{ID: "pkg.Z", File: "z.go", Line: 9},
+	}
+	if len(got.UncoveredUnknown) != len(want) {
+		t.Fatalf("UncoveredUnknown = %+v, want %+v", got.UncoveredUnknown, want)
+	}
+	for i := range want {
+		if got.UncoveredUnknown[i] != want[i] {
+			t.Errorf("UncoveredUnknown[%d] = %+v, want %+v", i, got.UncoveredUnknown[i], want[i])
+		}
 	}
 }
 

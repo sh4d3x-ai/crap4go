@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -46,8 +47,9 @@ func (OSRunner) Run(ctx context.Context, dir string, args ...string) ([]byte, er
 
 // LineRange is an inclusive range of changed source lines.
 type LineRange struct {
-	Start int
-	End   int
+	Start    int
+	End      int
+	Deletion bool
 }
 
 var hunkPattern = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
@@ -88,7 +90,7 @@ func parseStatusFields(files map[string]struct{}, fields []string) {
 				i++
 			}
 			if pathText != "" {
-				addGoFile(files, strings.ReplaceAll(pathText, "\\", "/"))
+				addGoFile(files, pathText)
 			}
 			continue
 		}
@@ -99,10 +101,10 @@ func parseStatusFields(files map[string]struct{}, fields []string) {
 func parseStatusRecord(files map[string]struct{}, status, record, pathText string) {
 	if strings.HasPrefix(status, "??") {
 		pathText = strings.TrimPrefix(record, "?? ")
-		addGoFile(files, strings.ReplaceAll(pathText, "\\", "/"))
+		addGoFile(files, pathText)
 		return
 	}
-	addGoFile(files, strings.ReplaceAll(pathText, "\\", "/"))
+	addGoFile(files, pathText)
 }
 
 func addGoFile(files map[string]struct{}, file string) {
@@ -120,9 +122,10 @@ func stripPrefix(files map[string]struct{}, prefix string) map[string]struct{} {
 	stripped := make(map[string]struct{}, len(files))
 	for file := range files {
 		file = strings.TrimPrefix(file, "./")
-		if strings.HasPrefix(file, prefix+"/") {
-			file = strings.TrimPrefix(file, prefix+"/")
+		if !strings.HasPrefix(file, prefix+"/") {
+			continue
 		}
+		file = strings.TrimPrefix(file, prefix+"/")
 		stripped[file] = struct{}{}
 	}
 	return stripped
@@ -146,10 +149,13 @@ func unquoteGitPath(path string) string {
 func stripModulePrefix(path, prefix string) string {
 	path = strings.TrimPrefix(path, "./")
 	prefix = strings.Trim(prefix, "/")
-	if prefix != "" && strings.HasPrefix(path, prefix+"/") {
-		return strings.TrimPrefix(path, prefix+"/")
+	if prefix == "" {
+		return path
 	}
-	return path
+	if !strings.HasPrefix(path, prefix+"/") {
+		return ""
+	}
+	return strings.TrimPrefix(path, prefix+"/")
 }
 
 func parseHunkLine(ranges map[string][]LineRange, currentFile, line string) (int, int, bool) {
@@ -177,6 +183,9 @@ func parseHunkLine(ranges map[string][]LineRange, currentFile, line string) (int
 	}
 	if newCount > 0 {
 		ranges[currentFile] = append(ranges[currentFile], LineRange{Start: newStart, End: newStart + newCount - 1})
+	}
+	if newCount == 0 {
+		ranges[currentFile] = append(ranges[currentFile], LineRange{Start: newStart, End: newStart, Deletion: true})
 	}
 	return oldCount, newCount, true
 }
@@ -287,19 +296,34 @@ func gitPrefix(ctx context.Context, r Runner, dir string) (string, error) {
 }
 
 func gitDiff(ctx context.Context, r Runner, dir, baseRef string) ([]byte, error) {
-	resolvedOut, err := r.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", baseRef+"^{commit}")
+	ref := baseRef
+	if ref == "" {
+		ref = "HEAD"
+	}
+	resolvedOut, err := r.Run(ctx, dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
-		return nil, fmt.Errorf("git scope resolve diff base %q: %w", baseRef, err)
+		return nil, fmt.Errorf("git scope resolve diff base %q: %w", ref, err)
 	}
 	resolved := strings.TrimSpace(string(resolvedOut))
 	if resolved == "" {
-		return nil, fmt.Errorf("git scope resolve diff base %q: empty commit SHA", baseRef)
+		return nil, fmt.Errorf("git scope resolve diff base %q: empty commit SHA", ref)
+	}
+	comparison := resolved
+	if ref != "HEAD" {
+		mergeOut, err := r.Run(ctx, dir, "merge-base", resolved, "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("git scope find merge base for %q: %w", ref, err)
+		}
+		comparison = strings.TrimSpace(string(mergeOut))
+		if comparison == "" {
+			return nil, fmt.Errorf("git scope find merge base for %q: empty commit SHA", ref)
+		}
 	}
 	args := []string{
 		"-c", "core.quotePath=false",
 		"diff", "--no-color", "--no-ext-diff",
 		"--src-prefix=a/", "--dst-prefix=b/",
-		"--unified=0", "--end-of-options", resolved, "--",
+		"--unified=0", "--end-of-options", comparison, "--",
 	}
 	out, err := r.Run(ctx, dir, args...)
 	if err != nil {
@@ -313,13 +337,6 @@ func validateGitRepo(ctx context.Context, r Runner, dir string) error {
 		return fmt.Errorf("git scope: not a git repository: %w", err)
 	}
 	return nil
-}
-
-func diffBaseRef(baseRef string) string {
-	if baseRef == "" {
-		return "HEAD"
-	}
-	return baseRef
 }
 
 // ChangedLines returns inclusive changed line ranges keyed by new file path.
@@ -337,9 +354,24 @@ func ChangedLines(ctx context.Context, r Runner, dir, baseRef string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	out, err := gitDiff(ctx, r, dir, diffBaseRef(baseRef))
+	out, err := gitDiff(ctx, r, dir, baseRef)
 	if err != nil {
 		return nil, err
 	}
-	return parseDiffOutput(string(out), prefix), nil
+	ranges := parseDiffOutput(string(out), prefix)
+	statusOut, err := r.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, fmt.Errorf("git scope changed lines: %w", err)
+	}
+	for _, record := range strings.Split(string(statusOut), "\x00") {
+		if strings.HasPrefix(record, "?? ") {
+			pathText := strings.TrimPrefix(record, "?? ")
+			pathText = stripModulePrefix(pathText, prefix)
+			pathText = strings.TrimPrefix(pathText, "./")
+			if strings.HasSuffix(pathText, ".go") {
+				ranges[pathText] = []LineRange{{Start: 1, End: math.MaxInt}}
+			}
+		}
+	}
+	return ranges, nil
 }
