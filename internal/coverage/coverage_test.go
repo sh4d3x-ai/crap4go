@@ -86,6 +86,39 @@ func TestParseProfile(t *testing.T) {
 	}
 }
 
+func TestAttributeSameLineByColumn(t *testing.T) {
+	t.Parallel()
+
+	units := []UnitRange{
+		{ID: "a", File: "a.go", Line: 2, StartLine: 2, StartCol: 1, EndLine: 2, EndCol: 26},
+		{ID: "b", File: "a.go", Line: 2, StartLine: 2, StartCol: 28, EndLine: 2, EndCol: 53},
+		{ID: "f", File: "a.go", Line: 3, StartLine: 3, StartCol: 22, EndLine: 3, EndCol: 32},
+		{ID: "g", File: "a.go", Line: 3, StartLine: 3, StartCol: 55, EndLine: 3, EndCol: 65},
+	}
+	blocks := []Block{
+		{File: "a.go", StartLine: 2, StartCol: 16, EndLine: 2, EndCol: 26, NumStmts: 1, Count: 1},
+		{File: "a.go", StartLine: 2, StartCol: 43, EndLine: 2, EndCol: 53, NumStmts: 1, Count: 0},
+		{File: "a.go", StartLine: 3, StartCol: 22, EndLine: 3, EndCol: 32, NumStmts: 1, Count: 1},
+		{File: "a.go", StartLine: 3, StartCol: 55, EndLine: 3, EndCol: 65, NumStmts: 1, Count: 0},
+	}
+	got := Attribute(units, blocks)
+	for key, want := range map[string]float64{
+		"a.go:2:1":  1,
+		"a.go:2:28": 0,
+		"a.go:3:22": 1,
+		"a.go:3:55": 0,
+	} {
+		stats, ok := got[key]
+		if !ok {
+			t.Errorf("Attribute() missing %q", key)
+			continue
+		}
+		if stats.Cov != want {
+			t.Errorf("Attribute()[%q].Cov = %v, want %v", key, stats.Cov, want)
+		}
+	}
+}
+
 func TestAttribute(t *testing.T) {
 	t.Parallel()
 

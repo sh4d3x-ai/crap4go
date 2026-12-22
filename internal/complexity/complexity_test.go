@@ -149,6 +149,39 @@ func TestAnalyzeSkipsNestedGoMod(t *testing.T) {
 	}
 }
 
+func TestSameLineFunctionsAndVarLiteralsHaveDistinctColumns(t *testing.T) {
+	t.Parallel()
+
+	src := "package p\nfunc a() int { return 1 }; func b() int { return 2 }\nvar f = func() int { return 3 }; var g = func() int { return 4 }\n"
+	units, err := Analyze(fstest.MapFS{"p.go": &fstest.MapFile{Data: []byte(src)}}, "example.com/p", Options{})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(units) != 4 {
+		t.Fatalf("Analyze() units = %v, want 4", units)
+	}
+	seen := make(map[string]Unit)
+	for _, unit := range units {
+		seen[unit.ID] = unit
+	}
+	for _, id := range []string{"example.com/p.a", "example.com/p.b", "f", "g"} {
+		unit, ok := seen[id]
+		if !ok {
+			t.Errorf("missing unit %q", id)
+			continue
+		}
+		if unit.Col <= 0 || unit.EndCol <= 0 {
+			t.Errorf("unit %q columns = %d,%d, want positive", id, unit.Col, unit.EndCol)
+		}
+	}
+	if seen["example.com/p.a"].Col == seen["example.com/p.b"].Col {
+		t.Errorf("same-line functions have identical columns: %+v", units)
+	}
+	if seen["f"].Col == seen["g"].Col {
+		t.Errorf("same-line var literals have identical columns: %+v", units)
+	}
+}
+
 func TestAnalyzeCountingRules(t *testing.T) {
 	t.Parallel()
 

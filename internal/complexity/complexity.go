@@ -24,7 +24,9 @@ type Unit struct {
 	ID         string
 	File       string
 	Line       int
+	Col        int
 	EndLine    int
+	EndCol     int
 	Complexity int
 }
 
@@ -54,6 +56,9 @@ func Analyze(fsys fs.FS, modulePath string, opts Options) ([]Unit, error) {
 		}
 		if units[i].Line != units[j].Line {
 			return units[i].Line < units[j].Line
+		}
+		if units[i].Col != units[j].Col {
+			return units[i].Col < units[j].Col
 		}
 		return units[i].ID < units[j].ID
 	})
@@ -177,7 +182,9 @@ func analyzeFile(fsys fs.FS, file, modulePath string) ([]Unit, error) {
 				ID:         id,
 				File:       file,
 				Line:       fset.Position(node.Pos()).Line,
-				EndLine:    fset.Position(node.Body.Rbrace).Line,
+				Col:        fset.Position(node.Pos()).Column,
+				EndLine:    fset.Position(node.Body.End()).Line,
+				EndCol:     fset.Position(node.Body.End()).Column,
 				Complexity: 1 + countDecisions(node.Body),
 			})
 		case *ast.GenDecl:
@@ -209,7 +216,9 @@ func packageVarUnits(decl *ast.GenDecl, fset *token.FileSet, file string) []Unit
 				ID:         name.Name,
 				File:       file,
 				Line:       fset.Position(literal.Pos()).Line,
-				EndLine:    fset.Position(literal.Body.Rbrace).Line,
+				Col:        fset.Position(literal.Pos()).Column,
+				EndLine:    fset.Position(literal.Body.End()).Line,
+				EndCol:     fset.Position(literal.Body.End()).Column,
 				Complexity: 1 + countDecisions(literal.Body),
 			})
 		}

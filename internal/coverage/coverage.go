@@ -25,6 +25,8 @@ type UnitRange struct {
 	Line      int
 	EndLine   int
 	StartLine int
+	StartCol  int
+	EndCol    int
 }
 
 // StatementStats summarizes attributed statements for a unit.
@@ -235,7 +237,7 @@ func Attribute(units []UnitRange, blocks []Block) map[string]StatementStats {
 		if unit == nil {
 			continue
 		}
-		key := fmt.Sprintf("%s:%d", unit.File, unit.Line)
+		key := unitKey(unit)
 		value := stats[key]
 		value.Total += block.NumStmts
 		if block.Count > 0 {
@@ -256,7 +258,8 @@ func Attribute(units []UnitRange, blocks []Block) map[string]StatementStats {
 
 func innermostUnit(units []UnitRange, block Block) *UnitRange {
 	var best *UnitRange
-	bestSize := 0
+	bestLineSpan := 0
+	bestColumnSpan := 0
 	for i := range units {
 		unit := &units[i]
 		if unit.File != block.File {
@@ -266,13 +269,41 @@ func innermostUnit(units []UnitRange, block Block) *UnitRange {
 		if block.StartLine < start || block.EndLine > end {
 			continue
 		}
-		size := end - start
-		if best == nil || size < bestSize {
+		if unit.StartCol > 0 && unit.EndCol > 0 && !blockWithinUnit(block, unit) {
+			continue
+		}
+		lineSpan := end - start
+		columnSpan := 0
+		if lineSpan == 0 && unit.StartCol > 0 && unit.EndCol > 0 {
+			columnSpan = unit.EndCol - unit.StartCol
+		}
+		if best == nil ||
+			lineSpan < bestLineSpan ||
+			(lineSpan == bestLineSpan && columnSpan < bestColumnSpan) {
 			best = unit
-			bestSize = size
+			bestLineSpan = lineSpan
+			bestColumnSpan = columnSpan
 		}
 	}
 	return best
+}
+
+func blockWithinUnit(block Block, unit *UnitRange) bool {
+	start, _ := unitRange(unit)
+	if block.StartLine == start && block.StartCol < unit.StartCol {
+		return false
+	}
+	if block.EndLine == unit.EndLine && block.EndCol > unit.EndCol {
+		return false
+	}
+	return true
+}
+
+func unitKey(unit *UnitRange) string {
+	if unit.StartCol > 0 {
+		return fmt.Sprintf("%s:%d:%d", unit.File, unit.Line, unit.StartCol)
+	}
+	return fmt.Sprintf("%s:%d", unit.File, unit.Line)
 }
 
 func unitRange(unit *UnitRange) (int, int) {
