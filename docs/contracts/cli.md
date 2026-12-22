@@ -74,9 +74,11 @@ coverage:
 - Table columns: `CRAP · comp · cov% · function · file:line` (violations first).
 - Summary line: `N functions, M violations, max CRAP X (threshold T)`.
 - ANSI color only when `stdout` is a TTY and `NO_COLOR` is unset.
+- With `coverage.missing: skip`, print each omitted unit after the summary line as `uncovered-unknown: <id> · <file>:<line>`.
 
 ### JSON (`--format json`)
 `stdout` carries only this JSON document; diagnostics go to `stderr`.
+When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array lists omitted units as `{"id","file","line"}` objects. It is omitted when no units are skipped, and its entries are sorted by `file`, `line`, and `id`.
 
 ```json
 {
@@ -96,6 +98,13 @@ coverage:
       "coverage": 0.42,
       "crap": 17.1,
       "violation": false
+    }
+  ],
+  "uncovered_unknown": [
+    {
+      "id": "example.com/m/pkg.Skip",
+      "file": "pkg/skip.go",
+      "line": 8
     }
   ]
 }
@@ -141,6 +150,19 @@ The JSON document validates against JSON Schema draft 2020-12:
           "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
           "crap": { "type": "number", "minimum": 0 },
           "violation": { "type": "boolean" }
+        }
+      }
+    },
+    "uncovered_unknown": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file", "line"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "file": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 }
         }
       }
     }
