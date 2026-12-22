@@ -143,6 +143,9 @@ func unitMatchesLines(unit complexity.Unit, lines map[string][]gitscope.LineRang
 }
 
 func unitInRange(unit complexity.Unit, lineRange gitscope.LineRange) bool {
+	if lineRange.Deletion {
+		return unit.Line <= lineRange.Start && lineRange.Start < unit.EndLine
+	}
 	return unit.Line <= lineRange.End && unit.EndLine >= lineRange.Start
 }
 

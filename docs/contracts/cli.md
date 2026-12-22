@@ -26,6 +26,7 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+`--diff` compares the working tree against `HEAD`; `--diff-base <ref>` compares the working tree against `git merge-base <ref> HEAD`. Both include all functions in untracked, non-ignored `.go` files and select functions containing deletion-only hunks without selecting unrelated neighbours.
 Positional patterns and `--diff-base` values that start with `-` are usage errors and exit `2`.
 `crap4go init` and `crap4go init --force` refuse to write through a symlinked
 `crap4go.yaml` and exit `2`.

@@ -34,6 +34,9 @@ func (f *fakeGitRunner) Run(_ context.Context, _ string, args ...string) ([]byte
 		}
 		return []byte("\n"), f.diffErr
 	}
+	if len(args) > 0 && args[0] == "merge-base" {
+		return []byte("89abcdef0123456789abcdef0123456789abcde0\n"), f.diffErr
+	}
 	if len(args) > 0 && args[0] == "-c" {
 		f.diffArgs = append([]string(nil), args...)
 		if f.diffErr != nil {
