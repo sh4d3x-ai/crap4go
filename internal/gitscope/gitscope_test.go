@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -86,7 +88,7 @@ func TestChangedFilesRenamesUntrackedAndErrors(t *testing.T) {
 		responses: map[string][]byte{
 			fmt.Sprint([]string{"rev-parse", "--show-toplevel"}):                            []byte("/repo\n"),
 			fmt.Sprint([]string{"rev-parse", "--show-prefix"}):                              []byte("module/\n"),
-			fmt.Sprint([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}): []byte("M  go/a.go\x00?? go/new.go\x00R  go/newname.go\x00go/old.go\x00"),
+			fmt.Sprint([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}): []byte("M  module/go/a.go\x00?? module/go/new.go\x00R  module/go/newname.go\x00module/go/old.go\x00"),
 		},
 		errs: map[string]error{},
 	}
@@ -151,7 +153,10 @@ func TestChangedLinesDeletionQuotedAndMultiFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ranges["pkg/a.go"]) != 1 || ranges["pkg/a.go"][0].Start != 6 {
+	if len(ranges["pkg/a.go"]) != 2 ||
+		ranges["pkg/a.go"][0].Start != 6 ||
+		ranges["pkg/a.go"][1].Start != 10 ||
+		!ranges["pkg/a.go"][1].Deletion {
 		t.Fatalf("ranges for a.go = %#v", ranges["pkg/a.go"])
 	}
 	if len(ranges["old.go"]) != 0 {
@@ -159,6 +164,31 @@ func TestChangedLinesDeletionQuotedAndMultiFile(t *testing.T) {
 	}
 	if len(ranges["pkg space.go"]) != 1 {
 		t.Fatalf("quoted/multi-file ranges = %#v", ranges)
+	}
+}
+
+func TestChangedLinesIncludesUntrackedAndMergeBase(t *testing.T) {
+	t.Parallel()
+	const (
+		resolved  = "0123456789abcdef0123456789abcdef01234567"
+		mergeBase = "89abcdef0123456789abcdef0123456789abcde0"
+	)
+	r := &fakeRunner{responses: map[string][]byte{
+		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}):                               []byte("/repo\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):                                 []byte("\n"),
+		fmt.Sprint([]string{"rev-parse", "--verify", "--end-of-options", "main^{commit}"}): []byte(resolved + "\n"),
+		fmt.Sprint([]string{"merge-base", resolved, "HEAD"}):                               []byte(mergeBase + "\n"),
+		fmt.Sprint([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}):    []byte("?? pkg/new.go\x00"),
+		fmt.Sprint([]string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--end-of-options", mergeBase, "--"}): []byte(""),
+	}, errs: map[string]error{}}
+
+	ranges, err := ChangedLines(context.Background(), r, "/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ranges["pkg/new.go"]
+	if len(got) != 1 || got[0].Start != 1 || got[0].End != math.MaxInt || got[0].Deletion {
+		t.Fatalf("untracked ranges = %#v", got)
 	}
 }
 
@@ -175,5 +205,72 @@ func TestChangedFilesStripsModuleGitPrefix(t *testing.T) {
 	}
 	if _, ok := files["pkg/a.go"]; !ok {
 		t.Fatalf("files = %#v, want module-relative pkg/a.go", files)
+	}
+}
+
+func TestChangedFilesSkipsOutsideModulePrefixAndKeepsRawStatusPath(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("backslash is not used as a literal git status separator on Windows")
+	}
+	r := &fakeRunner{responses: map[string][]byte{
+		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}): []byte("/repo\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):   []byte("services/api/\n"),
+		fmt.Sprint([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}): []byte(
+			"?? services/api/a\\b.go\x00?? services/api/sub/pkg/x.go\x00?? outside/pkg/x.go\x00M  outside/pkg/x.go\x00",
+		),
+	}, errs: map[string]error{}}
+	files, err := ChangedFiles(context.Background(), r, "/repo/services/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files["a\\b.go"]; !ok {
+		t.Fatalf("files = %#v, want raw backslash name", files)
+	}
+	if _, ok := files["sub/pkg/x.go"]; !ok {
+		t.Fatalf("files = %#v, want module-relative sub/pkg/x.go", files)
+	}
+	if _, ok := files["outside/pkg/x.go"]; ok {
+		t.Fatalf("files = %#v, outside module path was included", files)
+	}
+	if _, ok := files["pkg/x.go"]; ok {
+		t.Fatalf("files = %#v, outside path collided with module-relative pkg/x.go", files)
+	}
+}
+
+func TestChangedLinesSkipsOutsideModulePrefixAndKeepsRawStatusPath(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("backslash is not used as a literal git status separator on Windows")
+	}
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	diffArgs := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--end-of-options", sha, "--"}
+	r := &fakeRunner{responses: map[string][]byte{
+		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}):                               []byte("/repo\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):                                 []byte("services/api/\n"),
+		fmt.Sprint([]string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}): []byte(sha + "\n"),
+		fmt.Sprint(diffArgs): []byte(
+			"diff --git a/services/api/sub/pkg/x.go b/services/api/sub/pkg/x.go\n+++ b/services/api/sub/pkg/x.go\n@@ -1 +1 @@\n" +
+				"diff --git a/outside/pkg/x.go b/outside/pkg/x.go\n+++ b/outside/pkg/x.go\n@@ -1 +1 @@\n",
+		),
+		fmt.Sprint([]string{"status", "--porcelain=v1", "-z", "--untracked-files=all"}): []byte(
+			"?? services/api/a\\b.go\x00?? outside/pkg/x.go\x00",
+		),
+	}, errs: map[string]error{}}
+	ranges, err := ChangedLines(context.Background(), r, "/repo/services/api", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ranges["a\\b.go"]; !ok {
+		t.Fatalf("ranges = %#v, want raw backslash name", ranges)
+	}
+	if _, ok := ranges["sub/pkg/x.go"]; !ok {
+		t.Fatalf("ranges = %#v, want module-relative sub/pkg/x.go", ranges)
+	}
+	if _, ok := ranges["outside/pkg/x.go"]; ok {
+		t.Fatalf("ranges = %#v, outside module path was included", ranges)
+	}
+	if _, ok := ranges["pkg/x.go"]; ok {
+		t.Fatalf("ranges = %#v, outside path collided with module-relative pkg/x.go", ranges)
 	}
 }
