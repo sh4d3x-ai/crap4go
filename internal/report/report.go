@@ -85,6 +85,18 @@ func writeJSON(w io.Writer, res score.Result) error {
 		},
 		Entries: documentEntries,
 	}
+	if len(res.UncoveredUnknown) > 0 {
+		unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
+		sortUnknown(unknown)
+		document.UncoveredUnknown = make([]jsonUnknownEntry, 0, len(unknown))
+		for _, item := range unknown {
+			document.UncoveredUnknown = append(document.UncoveredUnknown, jsonUnknownEntry{
+				ID:   item.ID,
+				File: item.File,
+				Line: item.Line,
+			})
+		}
+	}
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(document); err != nil {
@@ -115,6 +127,13 @@ func writeConsole(w io.Writer, res score.Result, opts WriteOptions) error {
 		len(entries), countViolations(entries), maxCRAP, strconv.FormatFloat(res.Threshold, 'f', -1, 64))
 	if _, err := fmt.Fprintln(w, summary); err != nil {
 		return fmt.Errorf("write console summary: %w", err)
+	}
+	unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
+	sortUnknown(unknown)
+	for _, item := range unknown {
+		if _, err := fmt.Fprintf(w, "uncovered-unknown: %s · %s:%d\n", item.ID, item.File, item.Line); err != nil {
+			return fmt.Errorf("write console uncovered unknown: %w", err)
+		}
 	}
 	return nil
 }
@@ -151,10 +170,11 @@ func writeConsoleEntry(w io.Writer, entry score.Entry, useColor bool) error {
 }
 
 type jsonReport struct {
-	Schema    int         `json:"schema"`
-	Threshold float64     `json:"threshold"`
-	Summary   jsonSummary `json:"summary"`
-	Entries   []jsonEntry `json:"entries"`
+	Schema           int                `json:"schema"`
+	Threshold        float64            `json:"threshold"`
+	Summary          jsonSummary        `json:"summary"`
+	Entries          []jsonEntry        `json:"entries"`
+	UncoveredUnknown []jsonUnknownEntry `json:"uncovered_unknown,omitempty"`
 }
 
 type jsonSummary struct {
@@ -171,6 +191,24 @@ type jsonEntry struct {
 	Coverage   float64 `json:"coverage"`
 	CRAP       float64 `json:"crap"`
 	Violation  bool    `json:"violation"`
+}
+
+type jsonUnknownEntry struct {
+	ID   string `json:"id"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+func sortUnknown(entries []score.UnknownEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].File != entries[j].File {
+			return entries[i].File < entries[j].File
+		}
+		if entries[i].Line != entries[j].Line {
+			return entries[i].Line < entries[j].Line
+		}
+		return entries[i].ID < entries[j].ID
+	})
 }
 
 func sortEntries(entries []score.Entry) {

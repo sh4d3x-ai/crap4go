@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeGitRunner struct {
@@ -33,6 +34,9 @@ func (f *fakeGitRunner) Run(_ context.Context, _ string, args ...string) ([]byte
 			return []byte("0123456789abcdef0123456789abcdef01234567\n"), f.diffErr
 		}
 		return []byte("\n"), f.diffErr
+	}
+	if len(args) > 0 && args[0] == "merge-base" {
+		return []byte("89abcdef0123456789abcdef0123456789abcde0\n"), f.diffErr
 	}
 	if len(args) > 0 && args[0] == "-c" {
 		f.diffArgs = append([]string(nil), args...)
@@ -89,6 +93,14 @@ func writeCLITestProject(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile("coverage.out", []byte("mode: set\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceTime := time.Unix(1_700_000_000, 0)
+	profileTime := sourceTime.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "p", "a.go"), sourceTime, sourceTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "coverage.out"), profileTime, profileTime); err != nil {
 		t.Fatal(err)
 	}
 	return dir

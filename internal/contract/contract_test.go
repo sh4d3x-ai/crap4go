@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,8 +36,20 @@ func TestE2EModuleJSONFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := filepath.Abs("../../testdata/e2e_module")
+	sourceFixture, err := filepath.Abs("../../testdata/e2e_module")
 	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := t.TempDir()
+	if err := os.CopyFS(fixture, os.DirFS(sourceFixture)); err != nil {
+		t.Fatal(err)
+	}
+	sourceTime := time.Unix(1_700_000_000, 0)
+	profileTime := sourceTime.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(fixture, "coverage.out"), profileTime, profileTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(fixture, "basic.go"), sourceTime, sourceTime); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chdir(fixture); err != nil {
@@ -56,6 +69,80 @@ func TestE2EModuleJSONFixture(t *testing.T) {
 	if !bytes.Equal(stdout.Bytes(), expected) {
 		t.Fatalf("e2e JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
 	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stale warning: %q", stderr.String())
+	}
+}
+
+func TestSameLineFunctionsJSONFixture(t *testing.T) {
+	copySameLineFixture(t)
+
+	var stdout, stderr bytes.Buffer
+	code := cli.Run([]string{"check", "--format", "json", "--coverprofile", "coverage.out"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("same-line Run() code = %d, stderr = %s", code, stderr.String())
+	}
+	expected, err := os.ReadFile("expected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), expected) {
+		t.Fatalf("same-line JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stale warning: %q", stderr.String())
+	}
+
+	var document struct {
+		Entries []struct {
+			ID       string  `json:"id"`
+			Coverage float64 `json:"coverage"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	coverages := make(map[string]float64)
+	for _, entry := range document.Entries {
+		coverages[entry.ID] = entry.Coverage
+	}
+	if coverages["example.com/same_line.A"] != 1 {
+		t.Fatalf("A coverage = %v, want 1", coverages["example.com/same_line.A"])
+	}
+	if coverages["example.com/same_line.B"] != 0 {
+		t.Fatalf("B coverage = %v, want 0", coverages["example.com/same_line.B"])
+	}
+}
+
+func copySameLineFixture(t *testing.T) {
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceFixture, err := filepath.Abs("../../testdata/same_line")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := t.TempDir()
+	if err := os.CopyFS(fixture, os.DirFS(sourceFixture)); err != nil {
+		t.Fatal(err)
+	}
+	// The source is a .gotmpl because gofmt would split the two functions onto separate lines.
+	if err := os.Rename(filepath.Join(fixture, "basic.go.gotmpl"), filepath.Join(fixture, "basic.go")); err != nil {
+		t.Fatal(err)
+	}
+	sourceTime := time.Unix(1_700_000_000, 0)
+	profileTime := sourceTime.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(fixture, "basic.go"), sourceTime, sourceTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(fixture, "coverage.out"), profileTime, profileTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
 }
 
 func readWorkflow(name string) ([]byte, error) {
@@ -136,6 +223,9 @@ func TestContractStructure(t *testing.T) {
 	text := string(contract)
 	required := []string{
 		"## 1. Commands",
+		"coverage profile",
+		"older than analyzed source",
+		"re-run tests to refresh",
 		"`crap4go analyze [flags] [patterns...]`",
 		"`crap4go check [flags]`",
 		"`crap4go init [--force]`",
@@ -150,10 +240,26 @@ func TestContractStructure(t *testing.T) {
 		"--diff-base",
 		"--format",
 		"--top",
+		"`--diff` compares the working tree against `HEAD`",
+		"`--diff-base <ref>` compares the working tree against `git merge-base <ref> HEAD`",
+		"untracked, non-ignored `.go` files",
+		"deletion-only hunks",
+		"Positional patterns",
+		"`**` matches zero or more",
+		"Subdirectories below the module root",
+		"`.` and `./` select the whole module",
+		"Matching zero analyzable `.go` files",
+		"malformed source or exclude pattern",
+		"accept `/` or `\\`",
+		"empty `--changed`/`--diff*`",
 		"## 3. Config File (`crap4go.yaml`)",
 		"sources:",
 		"coverage:",
 		"## 4. Output Formats",
+		"uncovered-unknown: <id> · <file>:<line>",
+		`"uncovered_unknown"`,
+		`"required": ["id", "file", "line"]`,
+		`"additionalProperties": false`,
 		"### JSON Schema v1",
 		`"schema": 1`,
 		`"summary": {`,
@@ -180,7 +286,45 @@ func TestContractStructure(t *testing.T) {
 	schema, example := extractContractJSONBlocks(t, text)
 	assertJSONTopLevelKeys(t, "JSON Schema v1", schema, "$schema", "$id", "properties")
 	assertJSONTopLevelKeys(t, "example JSON report", example, "schema", "summary", "entries")
+	assertJSONSchemaUncoveredUnknown(t, schema)
 	assertYAMLConfig(t)
+}
+
+func assertJSONSchemaUncoveredUnknown(t *testing.T, schema json.RawMessage) {
+	t.Helper()
+
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(schema, &document); err != nil {
+		t.Fatalf("JSON Schema v1 is invalid: %v", err)
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(document["properties"], &properties); err != nil {
+		t.Fatalf("JSON Schema v1 properties is invalid: %v", err)
+	}
+	raw, ok := properties["uncovered_unknown"]
+	if !ok {
+		t.Fatal("JSON Schema v1 missing properties.uncovered_unknown")
+	}
+	var unknown map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &unknown); err != nil {
+		t.Fatalf("properties.uncovered_unknown is invalid: %v", err)
+	}
+	if string(unknown["type"]) != `"array"` {
+		t.Errorf("uncovered_unknown.type = %s, want \"array\"", unknown["type"])
+	}
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(unknown["items"], &item); err != nil {
+		t.Fatalf("uncovered_unknown.items is invalid: %v", err)
+	}
+	var itemProperties map[string]json.RawMessage
+	if err := json.Unmarshal(item["properties"], &itemProperties); err != nil {
+		t.Fatalf("uncovered_unknown.items.properties is invalid: %v", err)
+	}
+	for _, key := range []string{"id", "file", "line"} {
+		if _, ok := itemProperties[key]; !ok {
+			t.Errorf("uncovered_unknown.items.properties missing %q", key)
+		}
+	}
 }
 
 func assertThresholdRatchet(t *testing.T, config map[string]any) {
@@ -193,8 +337,8 @@ func assertThresholdRatchet(t *testing.T, config map[string]any) {
 	crapThreshold, ok := crapConfig["threshold"].(int)
 	if !ok {
 		t.Errorf("crap4go.yaml crap.threshold has type %T, want integer", crapConfig["threshold"])
-	} else if crapThreshold > 20 {
-		t.Errorf("crap4go.yaml crap.threshold = %d, want <= 20", crapThreshold)
+	} else if crapThreshold > 16 {
+		t.Errorf("crap4go.yaml crap.threshold = %d, want <= 16", crapThreshold)
 	}
 }
 

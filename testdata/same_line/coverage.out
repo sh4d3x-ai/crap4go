@@ -1,0 +1,3 @@
+mode: set
+example.com/same_line/basic.go:3.16,3.26 1 1
+example.com/same_line/basic.go:3.43,3.53 1 0

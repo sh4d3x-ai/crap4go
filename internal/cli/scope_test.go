@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,8 +42,8 @@ func TestDiffBaseForwardedToGit(t *testing.T) {
 	if len(gitRunner.diffArgs) < 2 {
 		t.Fatalf("diff args too short: %v", gitRunner.diffArgs)
 	}
-	if gitRunner.diffArgs[len(gitRunner.diffArgs)-2] != "0123456789abcdef0123456789abcdef01234567" || gitRunner.diffArgs[len(gitRunner.diffArgs)-1] != "--" {
-		t.Fatalf("diff args do not end with resolved SHA before --: %v", gitRunner.diffArgs)
+	if gitRunner.diffArgs[len(gitRunner.diffArgs)-2] != "89abcdef0123456789abcdef0123456789abcde0" || gitRunner.diffArgs[len(gitRunner.diffArgs)-1] != "--" {
+		t.Fatalf("diff args do not end with merge-base SHA before --: %v", gitRunner.diffArgs)
 	}
 	if !containsArg(gitRunner.diffArgs, "--unified=0") {
 		t.Fatalf("diff args missing --unified=0: %v", gitRunner.diffArgs)
@@ -81,6 +83,40 @@ func TestScopeUnitsChangedAndDiff(t *testing.T) {
 	}
 	if diff := scopeUnits(units, false, nil, true, map[string][]gitscope.LineRange{}); len(diff) != 0 {
 		t.Fatalf("empty diff scope = %#v, want no units", diff)
+	}
+}
+
+func TestScopeUnitsDeletionOnlyHunk(t *testing.T) {
+	t.Parallel()
+	units := []complexity.Unit{
+		{ID: "F", File: "p/a.go", Line: 8, EndLine: 11},
+		{ID: "G", File: "p/a.go", Line: 13, EndLine: 16},
+	}
+
+	tests := []struct {
+		name string
+		line int
+		want string
+	}{
+		{name: "inside F", line: 9, want: "F"},
+		{name: "after F", line: 11, want: ""},
+		{name: "before G", line: 12, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scopeUnits(units, false, nil, true, map[string][]gitscope.LineRange{
+				"p/a.go": {{Start: tt.line, End: tt.line, Deletion: true}},
+			})
+			if tt.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("scope = %#v, want no units", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].ID != tt.want {
+				t.Fatalf("scope = %#v, want %s", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -149,5 +185,191 @@ func TestDiffBaseDashValueRejectedWithoutCreatingFile(t *testing.T) {
 	}
 	if len(gitRunner.dirArgs) != 0 || len(gitRunner.diffArgs) != 0 {
 		t.Fatalf("git was invoked for invalid diff-base: dir=%v diff=%v", gitRunner.dirArgs, gitRunner.diffArgs)
+	}
+}
+
+func runRealGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func withNestedRealGitModule(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	moduleDir := filepath.Join(root, "module")
+	if err := os.MkdirAll(filepath.Join(moduleDir, "pkg"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleDir, "go.mod"), []byte("module example.com/nested\n\ngo 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleDir, "coverage.out"), []byte("mode: set\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "init")
+	runRealGit(t, root, "config", "user.email", "test@example.com")
+	runRealGit(t, root, "config", "user.name", "Test")
+	return root, moduleDir
+}
+
+func chdirRealGitTest(t *testing.T, dir string) {
+	t.Helper()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+}
+
+func TestDiffAndDiffBaseRealGit(t *testing.T) {
+	t.Run("nested untracked spaced and backslash names", testNestedUntrackedRealGit)
+	t.Run("untracked under diff-base", testUntrackedDiffBaseRealGit)
+	t.Run("deletion-only hunk", testDeletionOnlyRealGit)
+	t.Run("unrelated merge-base history", testUnrelatedMergeBaseRealGit)
+}
+
+func testUntrackedDiffBaseRealGit(t *testing.T) {
+	root, moduleDir := withNestedRealGitModule(t)
+	chdirRealGitTest(t, moduleDir)
+	base := filepath.Join(moduleDir, "pkg", "base.go")
+	if err := os.WriteFile(base, []byte("package pkg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "base")
+	runRealGit(t, root, "branch", "-M", "main")
+
+	untracked := filepath.Join(moduleDir, "pkg", "untracked.go")
+	complexSource := "package pkg\n\nfunc Complex() {\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n}\n"
+	if err := os.WriteFile(untracked, []byte(complexSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--diff-base", "main", "--coverprofile", "coverage.out", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1; stderr=%s; stdout=%s", code, errOut.String(), out.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, out.String())
+	}
+	summary := document["summary"].(map[string]any)
+	if got := summary["functions"]; got != float64(1) {
+		t.Fatalf("functions = %v, want 1 untracked function; stdout=%s", got, out.String())
+	}
+}
+
+func testNestedUntrackedRealGit(t *testing.T) {
+	root, moduleDir := withNestedRealGitModule(t)
+	chdirRealGitTest(t, moduleDir)
+	complexSource := "package pkg\n\nfunc Complex() {\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n}\n"
+	if err := os.WriteFile(filepath.Join(moduleDir, "pkg", "base.go"), []byte("package pkg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "initial")
+	spacedDir := filepath.Join(moduleDir, "pkg with space")
+	if err := os.MkdirAll(spacedDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spacedDir, "new.go"), []byte(complexSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(moduleDir, "a\\b.go"), []byte(complexSource), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--diff", "--coverprofile", "coverage.out", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1; stderr=%s; stdout=%s", code, errOut.String(), out.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, out.String())
+	}
+	summary := document["summary"].(map[string]any)
+	wantFunctions := float64(2)
+	if runtime.GOOS == "windows" {
+		wantFunctions = 1
+	}
+	if got := summary["functions"]; got != wantFunctions {
+		t.Fatalf("functions = %v, want %v; stdout=%s", got, wantFunctions, out.String())
+	}
+}
+
+func testDeletionOnlyRealGit(t *testing.T) {
+	root, moduleDir := withNestedRealGitModule(t)
+	chdirRealGitTest(t, moduleDir)
+	a := filepath.Join(moduleDir, "pkg", "a.go")
+	if err := os.WriteFile(a, []byte("package pkg\n\nfunc F() {\n\tif true {}\n}\n\nfunc G() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "initial")
+	if err := os.WriteFile(a, []byte("package pkg\n\nfunc F() {\n}\n\nfunc G() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--diff", "--coverprofile", "coverage.out", "--format", "json"}, &out, &errOut)
+	if code != 0 && code != 1 {
+		t.Fatalf("code = %d, want 0 or 1; stderr=%s; stdout=%s", code, errOut.String(), out.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, out.String())
+	}
+	summary := document["summary"].(map[string]any)
+	if got := summary["functions"]; got != float64(1) {
+		t.Fatalf("functions = %v, want 1 for enclosing F; stdout=%s", got, out.String())
+	}
+}
+
+func testUnrelatedMergeBaseRealGit(t *testing.T) {
+	root, moduleDir := withNestedRealGitModule(t)
+	chdirRealGitTest(t, moduleDir)
+	complexSource := "package pkg\n\nfunc Complex() {\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n\tif true {}\n}\n"
+	a := filepath.Join(moduleDir, "pkg", "a.go")
+	if err := os.WriteFile(a, []byte("package pkg\n\nfunc F() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "base")
+	runRealGit(t, root, "branch", "-M", "main")
+	runRealGit(t, root, "checkout", "-b", "feature")
+	if err := os.WriteFile(a, []byte(complexSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "feature")
+	runRealGit(t, root, "checkout", "main")
+	mainGo := filepath.Join(moduleDir, "pkg", "main.go")
+	if err := os.WriteFile(mainGo, []byte(complexSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runRealGit(t, root, "add", ".")
+	runRealGit(t, root, "commit", "-m", "main-only")
+	runRealGit(t, root, "checkout", "feature")
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--diff-base", "main", "--coverprofile", "coverage.out", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1; stderr=%s; stdout=%s", code, errOut.String(), out.String())
+	}
+	var document map[string]any
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, out.String())
+	}
+	summary := document["summary"].(map[string]any)
+	if got := summary["functions"]; got != float64(1) {
+		t.Fatalf("functions = %v, want 1 feature-only function; stdout=%s", got, out.String())
 	}
 }

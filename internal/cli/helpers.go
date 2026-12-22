@@ -16,12 +16,29 @@ import (
 
 func patternsFor(cfg config.Config, patterns []string) []string {
 	if len(patterns) > 0 {
-		return patterns
+		return normalizePatterns(patterns)
 	}
 	if len(cfg.Sources) > 0 {
-		return cfg.Sources
+		return normalizePatterns(cfg.Sources)
 	}
 	return []string{"./..."}
+}
+
+func normalizePattern(pattern string) string {
+	pattern = strings.TrimSpace(strings.ReplaceAll(pattern, `\`, "/"))
+	pattern = strings.TrimRight(pattern, "/")
+	if pattern == "" || pattern == "." {
+		return "./..."
+	}
+	return pattern
+}
+
+func normalizePatterns(patterns []string) []string {
+	normalized := make([]string, len(patterns))
+	for i, pattern := range patterns {
+		normalized[i] = normalizePattern(pattern)
+	}
+	return normalized
 }
 
 func runTests(root string, patterns []string, runner TestRunner) (string, error) {
@@ -143,6 +160,9 @@ func unitMatchesLines(unit complexity.Unit, lines map[string][]gitscope.LineRang
 }
 
 func unitInRange(unit complexity.Unit, lineRange gitscope.LineRange) bool {
+	if lineRange.Deletion {
+		return unit.Line <= lineRange.Start && lineRange.Start < unit.EndLine
+	}
 	return unit.Line <= lineRange.End && unit.EndLine >= lineRange.Start
 }
 
