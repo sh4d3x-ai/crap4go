@@ -30,7 +30,9 @@ erDiagram
         string id
         string file
         int line
+        int col
         int end_line
+        int end_col
         int complexity
     }
     Block {
@@ -117,21 +119,27 @@ flowchart LR
 ## 3. Package Interfaces (Stubs)
 
 - `internal/complexity`:
-  - `type Unit struct { ID, File string; Line, EndLine, Complexity int }`
+  - `var ErrNoMatchingFiles = errors.New("no analyzable Go files matched source patterns")`
+  - `type Unit struct { ID, File string; Line, Col, EndLine, EndCol, Complexity int }`
   - `func Analyze(fsys fs.FS, modulePath string, opts Options) ([]Unit, error)`
 - `internal/coverage`:
   - `type Block struct { File string; StartLine, StartCol, EndLine, EndCol, NumStmts, Count int }`
+  - `type UnitRange struct { ID, File string; Line, StartLine, StartCol, EndLine, EndCol int }`
   - `func ParseProfile(r io.Reader, modulePath string) ([]Block, error)`
   - `func Attribute(units []UnitRange, blocks []Block) map[string]StatementStats`
 - `internal/score`:
   - `type MissingPolicy string` (`"zero"`, `"skip"`)
-  - `func Evaluate(units []UnitInput, stats map[string]StatementStats, threshold float64, policy MissingPolicy) Result`
+  - `type UnitInput struct { ID, File string; Line, Col, Complexity int }`
+  - `type UnknownEntry struct { ID, File string; Line int }`
+  - `type Result struct { Schema int; Threshold float64; Summary Summary; Entries []Entry; UncoveredUnknown []UnknownEntry }`
+  - `func Evaluate(units []UnitInput, stats map[string]StatementStats, threshold float64, policy MissingPolicy) (Result, error)`
 - `internal/report`:
   - `type Format string` (`"console"`, `"json"`)
   - `func Write(w io.Writer, res score.Result, opts WriteOptions) error`
 - `internal/config`:
   - `func Load(fsys fs.FS, path string, overrides FlagOverrides) (Config, error)`
 - `internal/gitscope`:
+  - `type LineRange struct { Start, End int; Deletion bool }`
   - `type Runner interface { Run(ctx context.Context, dir string, args ...string) ([]byte, error) }`
   - `func ChangedFiles(ctx context.Context, r Runner, dir string) (map[string]struct{}, error)`
   - `func ChangedLines(ctx context.Context, r Runner, dir, baseRef string) (map[string][]LineRange, error)`
@@ -142,8 +150,12 @@ flowchart LR
 
 - **Function literals**: closures inside a declaration roll up into the enclosing `ast.FuncDecl`; package-level `var x = func() { ... }` are separate `<file-level var name>` units (`testdata/complexity_basic/`).
 - **Build tags**: all `.go` files parsed regardless of `//go:build`; OS twins are distinct `file:line` units.
-- **Multi-module**: `go.work` out of scope for MVP; blocks outside `go.mod` module path are ignored (`testdata/coverage_basic/`).
+- **Multi-module**: `go.work` out of scope for MVP; subdirectories below the module root containing their own `go.mod` are skipped during source walk (`#17`); blocks outside `go.mod` module path are ignored (`testdata/coverage_basic/`).
 - **Determinism**: sort by `CRAP desc -> File asc -> Line asc -> ID asc`; no timestamps or absolute paths (`testdata/e2e_module/`).
+- **Git diff scoping (`#18`)**: `--diff` diffs working tree against `HEAD`; `--diff-base <ref>` diffs working tree against `git merge-base <ref> HEAD`. Both include all units of untracked non-ignored `.go` files (`Start: 1, End: math.MaxInt`) and select units containing deletion-only hunks (`Deletion: true`, matched iff `unit.Line <= newStart && newStart < unit.EndLine`).
+- **Source selection & excludes (`#17`)**: positional `[patterns...]` replace `sources` for both `complexity.Analyze` and `--run-tests`; `**` in `exclude` and `sources`/patterns matches 0+ path segments; 0 matched analyzable `.go` files returns `ErrNoMatchingFiles` (exit `2`), while an empty `--changed`/`--diff*` filter on a valid selection exits `0`.
+- **`coverage.missing: skip` reporting (`#20`)**: skipped units are omitted from `entries` and `summary` (and do not affect violations or exit code), sorted by `File asc -> Line asc -> ID asc`, rendered in console as `uncovered-unknown: <id> · <file>:<line>` and in JSON as optional top-level `uncovered_unknown` (`[{"id", "file", "line"}]`, omitted when empty; `schema` stays `1`).
+- **Stale profile & column attribution (`#19`)**: when reading an existing configured profile and any analyzed source file has `mtime > profile.mtime`, emit one deterministic warning to `stderr` (stdout and exit code unchanged). `Unit` and `UnitRange` record 1-based `Col` and `EndCol` (`Body.End()`), and `Attribute`/`Evaluate` key by `file:line:col` when `col > 0` so same-line functions and package-level `var` literals receive independent coverage.
 
 ## 5. Sibling-Instance Registration Checklist
 
