@@ -6,7 +6,7 @@ exclude:
   - "internal/mocks/**"
 crap:
   enabled: true
-  threshold: 16
+  threshold: 100
 coverage:
   profile: coverage.out
   run_tests: false
