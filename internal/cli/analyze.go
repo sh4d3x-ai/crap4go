@@ -153,8 +153,7 @@ func executeAnalysis(command, root string, fsys fs.FS, cfg config.Config, opts c
 	}
 	units, err := analyzeUnits(fsys, modulePath, cfg, patterns)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
-		return 3
+		return reportAnalysisError(err, cfg, patterns, stderr)
 	}
 	units, code := applyGitScope(root, opts, units, gitRunner, stderr)
 	if code != 0 {
@@ -171,6 +170,26 @@ func analyzeUnits(fsys fs.FS, modulePath string, cfg config.Config, patterns []s
 	return complexity.Analyze(fsys, modulePath, complexity.Options{
 		Sources: cfg.Sources, Patterns: patterns, Exclude: cfg.Exclude,
 	})
+}
+
+func reportAnalysisError(err error, cfg config.Config, patterns []string, stderr io.Writer) int {
+	if errors.Is(err, complexity.ErrInvalidPattern) {
+		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
+		return 2
+	}
+	if errors.Is(err, complexity.ErrNoMatchingFiles) {
+		selection := patterns
+		if len(selection) == 0 {
+			selection = cfg.Sources
+		}
+		if len(selection) == 0 {
+			selection = []string{"./..."}
+		}
+		_, _ = fmt.Fprintf(stderr, "analysis error: no analyzable Go files matched source patterns; selection %q; nested go.mod directories below the module root are skipped\n", selection)
+		return 2
+	}
+	_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
+	return 3
 }
 
 func applyGitScope(root string, opts cliOptions, units []complexity.Unit, runner gitscope.Runner, stderr io.Writer) ([]complexity.Unit, int) {

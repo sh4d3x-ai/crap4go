@@ -26,6 +26,15 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+Positional `[patterns...]` replace config `sources` for both source analysis and
+`--run-tests`; if omitted, config `sources` are used. `**` matches zero or more
+path segments in `exclude` and `sources`/positional patterns (for example,
+`internal/mocks/**` and `a/**/c.go`). Subdirectories below the module root with
+their own `go.mod` are skipped. `.` and `./` select the whole module.
+Matching zero analyzable `.go` files
+exits `2`; the diagnostic names the selection and notes that nested modules are
+skipped. A malformed source or exclude pattern exits `2`. Positional patterns,
+`sources`, and `exclude` accept `/` or `\` as path separators. empty `--changed`/`--diff*` on a valid source selection exits `0`.
 `--diff` compares the working tree against `HEAD`; `--diff-base <ref>` compares the working tree against `git merge-base <ref> HEAD`. Both include all functions in untracked, non-ignored `.go` files and select functions containing deletion-only hunks without selecting unrelated neighbours.
 Positional patterns and `--diff-base` values that start with `-` are usage errors and exit `2`.
 `crap4go init` and `crap4go init --force` refuse to write through a symlinked
@@ -145,5 +154,5 @@ The JSON document validates against JSON Schema draft 2020-12:
 | :--- | :--- |
 | `0` | Success, no violations. |
 | `1` | Gate failed (at least one function has `CRAP > threshold`). |
-| `2` | Usage or config error (unknown flag/key, invalid value, `--changed`/`--diff*` outside git repo). |
+| `2` | Usage or config error (unknown flag/key, invalid value, matching zero analyzable files, `--changed`/`--diff*` outside git repo). |
 | `3` | Analysis error (Go parse failure, required coverage profile missing, `go test` failed under `--run-tests`). |

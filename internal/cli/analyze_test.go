@@ -5,8 +5,111 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestNoMatchingSourcesExitTwo(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(`version: 1
+sources: ["./typo/..."]
+coverage:
+  profile: coverage.out
+  required: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("Run(analyze) code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if !bytes.Contains(errOut.Bytes(), []byte("no analyzable Go files matched source patterns")) {
+		t.Fatalf("stderr = %q, want no matching files message", errOut.String())
+	}
+}
+
+func TestTrailingSlashAndBackslashPatternsExitZero(t *testing.T) {
+	for _, pattern := range []string{"./p/", `.\p`} {
+		t.Run(pattern, func(t *testing.T) {
+			writeCLITestProject(t)
+			var out, errOut bytes.Buffer
+			code := Run([]string{"analyze", "--format", "json", pattern}, &out, &errOut)
+			if code != 0 {
+				t.Fatalf("Run(analyze %q) code = %d, stderr=%s", pattern, code, errOut.String())
+			}
+		})
+	}
+}
+
+func TestDotPatternsSelectWholeModule(t *testing.T) {
+	writeCLITestProject(t)
+	for _, args := range [][]string{
+		{"analyze", "."},
+		{"analyze", "./"},
+		{"analyze", `.\`},
+		{"check", "."},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := Run(args, &out, &errOut)
+			if code != 0 {
+				t.Fatalf("Run(%v) code = %d, stderr=%s", args, code, errOut.String())
+			}
+		})
+	}
+}
+
+func TestConfigSourcesDotSelectsWholeModule(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(`version: 1
+sources: ["."]
+coverage:
+  profile: coverage.out
+  required: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("Run(analyze) code = %d, stderr=%s", code, errOut.String())
+	}
+}
+
+func TestMalformedGlobExitTwo(t *testing.T) {
+	writeCLITestProject(t)
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "["}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("malformed glob code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if !bytes.Contains(errOut.Bytes(), []byte("malformed pattern")) {
+		t.Fatalf("stderr = %q, want malformed pattern diagnostic", errOut.String())
+	}
+}
+
+func TestNestedModuleSelectionExitTwoNamesSelection(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.Mkdir("sub", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("sub/go.mod", []byte("module example.com/sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("sub/a.go", []byte("package sub\nfunc F() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "./sub"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("nested module code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if !bytes.Contains(errOut.Bytes(), []byte("./sub")) ||
+		!bytes.Contains(errOut.Bytes(), []byte("nested go.mod")) {
+		t.Fatalf("stderr = %q, want selection and nested go.mod reason", errOut.String())
+	}
+}
 
 func TestAnalyzeExplicitAndDefault(t *testing.T) {
 	writeCLITestProject(t)
