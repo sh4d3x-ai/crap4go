@@ -97,3 +97,12 @@ func TestThresholdPrecedence(t *testing.T) {
 		t.Fatalf("crap.threshold = %v, want 40", cfg.Crap.Threshold)
 	}
 }
+
+func TestLoadRejectsDashPrefixedSources(t *testing.T) {
+	t.Parallel()
+	fsys := fstest.MapFS{"crap4go.yaml": &fstest.MapFile{Data: []byte(`sources: ["-exec=./pwn.sh"]
+`)}}
+	if _, err := Load(fsys, "crap4go.yaml", FlagOverrides{}); err == nil {
+		t.Fatal("Load() accepted a dash-prefixed source")
+	}
+}

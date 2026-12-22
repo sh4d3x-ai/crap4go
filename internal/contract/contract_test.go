@@ -3,8 +3,10 @@ package contract_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -53,6 +55,73 @@ func TestE2EModuleJSONFixture(t *testing.T) {
 	}
 	if !bytes.Equal(stdout.Bytes(), expected) {
 		t.Fatalf("e2e JSON differs:\n got:\n%s\nwant:\n%s", stdout.String(), string(expected))
+	}
+}
+
+func readWorkflow(name string) ([]byte, error) {
+	switch name {
+	case "ci.yml":
+		return os.ReadFile("../../.github/workflows/ci.yml")
+	case "release.yml":
+		return os.ReadFile("../../.github/workflows/release.yml")
+	default:
+		return nil, fmt.Errorf("unknown workflow name %q", name)
+	}
+}
+
+func TestReleaseSupplyChainWorkflow(t *testing.T) {
+	t.Parallel()
+	fullSHAPattern := regexp.MustCompile(`@[0-9a-f]{40}(?:\s+#.*)?$`)
+
+	for _, name := range []string{"ci.yml", "release.yml"} {
+		data, err := readWorkflow(name)
+		if err != nil {
+			t.Fatalf("read workflow %s: %v", name, err)
+		}
+		for lineNumber, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "uses:") {
+				continue
+			}
+			ref := strings.TrimSpace(strings.TrimPrefix(trimmed, "uses:"))
+			if !fullSHAPattern.MatchString(ref) {
+				t.Errorf("%s:%d action is not pinned to a full commit SHA: %q", name, lineNumber+1, ref)
+			}
+		}
+	}
+
+	releaseData, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseText := string(releaseData)
+	if !strings.Contains(releaseText, "version: 'v2.20.6'") {
+		t.Error("release workflow must pin GoReleaser to exact version v2.20.6")
+	}
+	ciData, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ciData), "version: 'v2.20.6'") {
+		t.Error("CI workflow must pin GoReleaser to exact version v2.20.6")
+	}
+	if !strings.Contains(releaseText, "actions/attest-build-provenance@") {
+		t.Error("release workflow missing build provenance attestation")
+	}
+	if !strings.Contains(releaseText, "subject-path:") || !strings.Contains(releaseText, "dist/checksums.txt") {
+		t.Error("release provenance does not cover release artifacts and checksums")
+	}
+	if !strings.Contains(releaseText, "id-token: write") {
+		t.Error("release job missing id-token permission for provenance")
+	}
+}
+
+func TestReadWorkflowUnknownName(t *testing.T) {
+	t.Parallel()
+
+	_, err := readWorkflow("unknown.yml")
+	if err == nil {
+		t.Fatal("readWorkflow() error = nil, want unknown workflow error")
 	}
 }
 
@@ -114,6 +183,21 @@ func TestContractStructure(t *testing.T) {
 	assertYAMLConfig(t)
 }
 
+func assertThresholdRatchet(t *testing.T, config map[string]any) {
+	t.Helper()
+	crapConfig, ok := config["crap"].(map[string]any)
+	if !ok {
+		t.Errorf("crap4go.yaml crap has type %T, want map", config["crap"])
+		return
+	}
+	crapThreshold, ok := crapConfig["threshold"].(int)
+	if !ok {
+		t.Errorf("crap4go.yaml crap.threshold has type %T, want integer", crapConfig["threshold"])
+	} else if crapThreshold > 20 {
+		t.Errorf("crap4go.yaml crap.threshold = %d, want <= 20", crapThreshold)
+	}
+}
+
 func assertYAMLConfig(t *testing.T) {
 	t.Helper()
 
@@ -127,7 +211,7 @@ func assertYAMLConfig(t *testing.T) {
 		t.Fatalf("parse crap4go.yaml: %v", err)
 	}
 
-	for _, key := range []string{"version", "threshold", "sources", "coverage"} {
+	for _, key := range []string{"version", "crap", "sources", "coverage"} {
 		if _, ok := config[key]; !ok {
 			t.Errorf("crap4go.yaml missing top-level key %q", key)
 		}
@@ -135,9 +219,7 @@ func assertYAMLConfig(t *testing.T) {
 	if got := config["version"]; got != 1 {
 		t.Errorf("crap4go.yaml version = %v, want 1", got)
 	}
-	if got := config["threshold"]; got != 30 {
-		t.Errorf("crap4go.yaml threshold = %v, want 30", got)
-	}
+	assertThresholdRatchet(t, config)
 
 	sources, ok := config["sources"].([]any)
 	if !ok {
@@ -149,19 +231,24 @@ func assertYAMLConfig(t *testing.T) {
 	coverage, ok := config["coverage"].(map[string]any)
 	if !ok {
 		t.Errorf("crap4go.yaml coverage has type %T, want map[string]any", config["coverage"])
-	} else {
-		if got := coverage["profile"]; got != "coverage.out" {
-			t.Errorf("crap4go.yaml coverage.profile = %v, want coverage.out", got)
-		}
-		if got := coverage["run_tests"]; got != false {
-			t.Errorf("crap4go.yaml coverage.run_tests = %v, want false", got)
-		}
-		if got := coverage["required"]; got != true {
-			t.Errorf("crap4go.yaml coverage.required = %v, want true", got)
-		}
-		if got := coverage["missing"]; got != "zero" {
-			t.Errorf("crap4go.yaml coverage.missing = %v, want zero", got)
-		}
+		return
+	}
+	assertCoverageContract(t, coverage)
+}
+
+func assertCoverageContract(t *testing.T, coverage map[string]any) {
+	t.Helper()
+	if got := coverage["profile"]; got != "coverage.out" {
+		t.Errorf("crap4go.yaml coverage.profile = %v, want coverage.out", got)
+	}
+	if got := coverage["run_tests"]; got != false {
+		t.Errorf("crap4go.yaml coverage.run_tests = %v, want false", got)
+	}
+	if got := coverage["required"]; got != true {
+		t.Errorf("crap4go.yaml coverage.required = %v, want true", got)
+	}
+	if got := coverage["missing"]; got != "zero" {
+		t.Errorf("crap4go.yaml coverage.missing = %v, want zero", got)
 	}
 }
 

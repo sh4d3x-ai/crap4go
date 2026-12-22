@@ -26,8 +26,17 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
-For config thresholds, `crap.threshold` takes precedence when explicitly set.
-If `crap.threshold` is omitted, a top-level `threshold` is used. Relative
+Positional patterns and `--diff-base` values that start with `-` are usage errors and exit `2`.
+`crap4go init` and `crap4go init --force` refuse to write through a symlinked
+`crap4go.yaml` and exit `2`.
+The init template writes only `crap.threshold` (the canonical key); it does not
+write a top-level `threshold` key.
+`coverage.run_tests: true` in `crap4go.yaml` does not enable test execution; only the
+CLI `--run-tests` flag runs `go test`. An ignored config setting produces a warning on stderr.
+For config thresholds, `crap.threshold` is the canonical key. The legacy top-level
+`threshold` key remains accepted for compatibility, emits a deprecation warning
+on stderr, and is used only when `crap.threshold` is omitted. When both keys are
+explicitly set, `crap.threshold` takes precedence. Relative
 `--config` and `--coverprofile` paths are resolved from the current directory
 first and then from the Go module root; absolute paths are used as-is.
 
@@ -35,7 +44,6 @@ first and then from the Go module root; absolute paths are used as-is.
 
 ```yaml
 version: 1
-threshold: 30
 sources: ["./..."]
 exclude:
   - "**/*_test.go"

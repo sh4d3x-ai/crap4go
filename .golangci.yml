@@ -15,11 +15,15 @@ linters:
     - exhaustive
     - copyloopvar
     - intrange
+    - nolintlint
+    - gocritic
+    - nestif
+    - unparam
+    - misspell
   settings:
-    gosec:
-      excludes:
-        - G204
-        - G304
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     gocyclo:
       min-complexity: 15
     gocognit:
@@ -86,6 +90,18 @@ linters:
             - "**/internal/coverage/**"
           allow:
             - "$gostd"
+  exclusions:
+    rules:
+      # Narrowly exclude variable process arguments where the process APIs intentionally accept runner arguments.
+      - path: 'internal[/\\](gitscope|cli)[/\\]'
+        text: 'G204'
+        linters:
+          - gosec
+      # Narrowly exclude variable file reads in CLI and config-loader paths.
+      - path: 'internal[/\\](cli|config)[/\\]'
+        text: 'G304'
+        linters:
+          - gosec
 
 formatters:
   enable:
@@ -95,9 +111,3 @@ formatters:
     goimports:
       local-prefixes:
         - "github.com/sh4d3x-ai/crap4go"
-
-issues:
-  exclude-rules:
-    - text: 'Subprocess launched'
-      linters:
-        - gosec
