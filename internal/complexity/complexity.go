@@ -2,6 +2,7 @@
 package complexity
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -11,6 +12,12 @@ import (
 	"sort"
 	"strings"
 )
+
+// ErrNoMatchingFiles indicates that source selection matched no analyzable Go files.
+var ErrNoMatchingFiles = errors.New("no analyzable Go files matched source patterns")
+
+// ErrInvalidPattern indicates that a source or exclude glob is malformed.
+var ErrInvalidPattern = errors.New("malformed pattern")
 
 // Unit describes one analyzed function or package-level function variable.
 type Unit struct {
@@ -30,32 +37,15 @@ type Options struct {
 
 // Analyze parses Go source in fsys and returns the analyzed units.
 func Analyze(fsys fs.FS, modulePath string, opts Options) ([]Unit, error) {
-	var units []Unit
-	err := fs.WalkDir(fsys, ".", func(file string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return fmt.Errorf("walk source tree: %w", walkErr)
-		}
-		if entry.IsDir() {
-			if file != "." && excludedDirectory(file) {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-			return nil
-		}
-		if !sourceSelected(file, opts) {
-			return nil
-		}
-		fileUnits, err := analyzeFile(fsys, file, modulePath)
-		if err != nil {
-			return err
-		}
-		units = append(units, fileUnits...)
-		return nil
-	})
+	if err := validatePatterns(opts); err != nil {
+		return nil, err
+	}
+	units, matchedFiles, err := walkAnalyzableFiles(fsys, modulePath, opts)
 	if err != nil {
 		return nil, err
+	}
+	if matchedFiles == 0 {
+		return nil, ErrNoMatchingFiles
 	}
 
 	sort.Slice(units, func(i, j int) bool {
@@ -68,6 +58,81 @@ func Analyze(fsys fs.FS, modulePath string, opts Options) ([]Unit, error) {
 		return units[i].ID < units[j].ID
 	})
 	return units, nil
+}
+
+func validatePatterns(opts Options) error {
+	patterns := append(append([]string{}, opts.Sources...), opts.Patterns...)
+	patterns = append(patterns, opts.Exclude...)
+	for _, pattern := range patterns {
+		normalized := normalizePattern(pattern)
+		for _, segment := range strings.Split(normalized, "/") {
+			if segment == "" || segment == "**" {
+				continue
+			}
+			if _, err := path.Match(segment, ""); err != nil {
+				return fmt.Errorf("%w %q: %w", ErrInvalidPattern, pattern, err)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizePattern(pattern string) string {
+	pattern = strings.TrimSpace(strings.ReplaceAll(pattern, `\`, "/"))
+	pattern = strings.TrimPrefix(pattern, "./")
+	pattern = strings.TrimRight(pattern, "/")
+	if pattern == "" || pattern == "." {
+		return "..."
+	}
+	return pattern
+}
+
+func walkAnalyzableFiles(fsys fs.FS, modulePath string, opts Options) ([]Unit, int, error) {
+	var units []Unit
+	matchedFiles := 0
+	err := fs.WalkDir(fsys, ".", func(file string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("walk source tree: %w", walkErr)
+		}
+		if entry.IsDir() {
+			return skipSourceDirectory(fsys, file)
+		}
+		if !isAnalyzableSourceFile(file) || !sourceSelected(file, opts) {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, file)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", file, err)
+		}
+		if isGenerated(data) {
+			return nil
+		}
+		matchedFiles++
+		fileUnits, err := analyzeFile(fsys, file, modulePath)
+		if err != nil {
+			return err
+		}
+		units = append(units, fileUnits...)
+		return nil
+	})
+	return units, matchedFiles, err
+}
+
+func skipSourceDirectory(fsys fs.FS, file string) error {
+	if file == "." {
+		return nil
+	}
+	if excludedDirectory(file) {
+		return fs.SkipDir
+	}
+	if _, err := fs.Stat(fsys, path.Join(file, "go.mod")); err == nil {
+		return fs.SkipDir
+	}
+	return nil
+}
+
+func isAnalyzableSourceFile(file string) bool {
+	return strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go")
 }
 
 func analyzeFile(fsys fs.FS, file, modulePath string) ([]Unit, error) {
@@ -241,16 +306,22 @@ func excludedDirectory(file string) bool {
 
 func sourceSelected(file string, opts Options) bool {
 	for _, excluded := range opts.Exclude {
-		if matchesPattern(file, excluded) {
+		if strings.TrimSpace(excluded) == "" {
+			continue
+		}
+		if matchesPattern(file, normalizePattern(excluded)) {
 			return false
 		}
 	}
-	patterns := append(append([]string{}, opts.Sources...), opts.Patterns...)
+	patterns := opts.Sources
+	if len(opts.Patterns) > 0 {
+		patterns = opts.Patterns
+	}
 	if len(patterns) == 0 {
 		return true
 	}
 	for _, pattern := range patterns {
-		if matchesPattern(file, pattern) {
+		if matchesPattern(file, normalizePattern(pattern)) {
 			return true
 		}
 	}
@@ -258,7 +329,8 @@ func sourceSelected(file string, opts Options) bool {
 }
 
 func matchesPattern(file, pattern string) bool {
-	pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	file = strings.TrimPrefix(strings.TrimSpace(file), "./")
+	pattern = normalizePattern(pattern)
 	if pattern == "" {
 		return false
 	}
@@ -275,8 +347,44 @@ func matchesPattern(file, pattern string) bool {
 	if strings.HasPrefix(pattern, "!...") {
 		return false
 	}
-	if matched, err := path.Match(pattern, file); err == nil && matched {
+	if matchesDoublestar(file, pattern) {
 		return true
 	}
 	return file == pattern || strings.HasPrefix(file, pattern+"/")
+}
+
+func matchesDoublestar(file, pattern string) bool {
+	fileSegments := strings.Split(strings.Trim(file, "/"), "/")
+	patternSegments := strings.Split(strings.Trim(pattern, "/"), "/")
+	memo := make([][]int8, len(patternSegments)+1)
+	for i := range memo {
+		memo[i] = make([]int8, len(fileSegments)+1)
+	}
+	return matchSegments(fileSegments, patternSegments, 0, 0, memo)
+}
+
+func matchSegments(files, patterns []string, fileIndex, patternIndex int, memo [][]int8) bool {
+	if patternIndex == len(patterns) {
+		return fileIndex == len(files)
+	}
+	if memo[patternIndex][fileIndex] != 0 {
+		return memo[patternIndex][fileIndex] == 1
+	}
+	matched := false
+	if patterns[patternIndex] == "**" {
+		matched = matchSegments(files, patterns, fileIndex, patternIndex+1, memo)
+		if !matched && fileIndex < len(files) {
+			matched = matchSegments(files, patterns, fileIndex+1, patternIndex, memo)
+		}
+	} else if fileIndex < len(files) {
+		segmentMatched, err := path.Match(patterns[patternIndex], files[fileIndex])
+		matched = err == nil && segmentMatched &&
+			matchSegments(files, patterns, fileIndex+1, patternIndex+1, memo)
+	}
+	if matched {
+		memo[patternIndex][fileIndex] = 1
+	} else {
+		memo[patternIndex][fileIndex] = -1
+	}
+	return matched
 }

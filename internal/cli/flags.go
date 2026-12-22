@@ -69,7 +69,11 @@ func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOpti
 			opts.configSet = true
 		}
 	})
-	return opts, flags.Args(), nil
+	normalized := make([]string, len(flags.Args()))
+	for i, pattern := range flags.Args() {
+		normalized[i] = normalizePattern(pattern)
+	}
+	return opts, normalized, nil
 }
 
 func moduleRoot() (string, error) {
