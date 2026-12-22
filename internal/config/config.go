@@ -40,12 +40,13 @@ type CoverageConfig struct {
 
 // Config is the resolved application configuration.
 type Config struct {
-	Version   int            `yaml:"version"`
-	Threshold float64        `yaml:"threshold"`
-	Sources   []string       `yaml:"sources"`
-	Exclude   []string       `yaml:"exclude"`
-	Crap      CrapConfig     `yaml:"crap"`
-	Coverage  CoverageConfig `yaml:"coverage"`
+	Version      int            `yaml:"version"`
+	Threshold    float64        `yaml:"threshold"`
+	Sources      []string       `yaml:"sources"`
+	Exclude      []string       `yaml:"exclude"`
+	Crap         CrapConfig     `yaml:"crap"`
+	Coverage     CoverageConfig `yaml:"coverage"`
+	Deprecations []string       `yaml:"-"`
 }
 
 // FlagOverrides contains command-line values that take precedence.
@@ -135,6 +136,9 @@ func decode(data []byte, cfg *Config) error {
 			cfg.Crap.Threshold = *presence.Threshold
 		}
 	}
+	if presence.Threshold != nil {
+		cfg.Deprecations = append(cfg.Deprecations, "warning: config key \"threshold\" is deprecated; use \"crap.threshold\"")
+	}
 	return nil
 }
 
@@ -159,32 +163,63 @@ func applyOverrides(cfg *Config, overrides FlagOverrides) {
 }
 
 func validate(cfg Config) error {
+	rules := []struct {
+		check func(Config) error
+	}{
+		{validateVersion},
+		{validateThresholds},
+		{validateCoverage},
+		{validateSources},
+	}
+	for _, rule := range rules {
+		if err := rule.check(cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateVersion(cfg Config) error {
 	if cfg.Version != 1 {
 		return fmt.Errorf("version must be 1")
 	}
-	if math.IsNaN(cfg.Threshold) || math.IsInf(cfg.Threshold, 0) {
-		return fmt.Errorf("threshold must be a finite number")
+	return nil
+}
+
+func validateThresholds(cfg Config) error {
+	if err := validateFiniteThreshold("threshold", cfg.Threshold); err != nil {
+		return err
 	}
-	if cfg.Threshold < 0 {
-		return fmt.Errorf("threshold must be >= 0")
+	return validateFiniteThreshold("crap.threshold", cfg.Crap.Threshold)
+}
+
+func validateFiniteThreshold(name string, value float64) error {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return fmt.Errorf("%s must be a finite number", name)
 	}
-	if math.IsNaN(cfg.Crap.Threshold) || math.IsInf(cfg.Crap.Threshold, 0) {
-		return fmt.Errorf("crap.threshold must be a finite number")
+	if value < 0 {
+		return fmt.Errorf("%s must be >= 0", name)
 	}
-	if cfg.Crap.Threshold < 0 {
-		return fmt.Errorf("crap.threshold must be >= 0")
-	}
+	return nil
+}
+
+func validateCoverage(cfg Config) error {
 	if strings.TrimSpace(cfg.Coverage.Profile) == "" {
 		return fmt.Errorf("coverage.profile must not be empty")
 	}
 	if cfg.Coverage.Missing != MissingZero && cfg.Coverage.Missing != MissingSkip {
 		return fmt.Errorf("coverage.missing must be zero or skip")
 	}
+	return nil
+}
+
+func validateSources(cfg Config) error {
 	for _, source := range cfg.Sources {
-		if strings.TrimSpace(source) == "" {
+		source = strings.TrimSpace(source)
+		if source == "" {
 			return fmt.Errorf("sources entries must not be empty")
 		}
-		if strings.HasPrefix(strings.TrimSpace(source), "-") {
+		if strings.HasPrefix(source, "-") {
 			return fmt.Errorf("sources entries must not start with '-'")
 		}
 	}
