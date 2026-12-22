@@ -79,7 +79,19 @@ skipped with `git push --no-verify`, so keep the CI step as well.
 
 ### GitHub Actions
 
-`CRAP4GO_TOKEN` is a token with read access to the crap4go repository.
+`CRAP4GO_TOKEN` is a token with read access to the crap4go repository. A
+fine-grained token limited to that repository with read-only "Contents" is
+enough.
+
+GitHub does not pass Actions secrets to pull requests from Dependabot or from
+forks, so the install step fails there. For Dependabot, store the token as a
+Dependabot secret too:
+
+```sh
+gh secret set CRAP4GO_TOKEN --app dependabot
+```
+
+Pull requests from forks cannot use this job while crap4go is private.
 
 ```yaml
 name: crap4go
