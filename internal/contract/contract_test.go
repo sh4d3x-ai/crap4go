@@ -166,6 +166,10 @@ func TestContractStructure(t *testing.T) {
 		"sources:",
 		"coverage:",
 		"## 4. Output Formats",
+		"uncovered-unknown: <id> · <file>:<line>",
+		`"uncovered_unknown"`,
+		`"required": ["id", "file", "line"]`,
+		`"additionalProperties": false`,
 		"### JSON Schema v1",
 		`"schema": 1`,
 		`"summary": {`,
@@ -192,7 +196,45 @@ func TestContractStructure(t *testing.T) {
 	schema, example := extractContractJSONBlocks(t, text)
 	assertJSONTopLevelKeys(t, "JSON Schema v1", schema, "$schema", "$id", "properties")
 	assertJSONTopLevelKeys(t, "example JSON report", example, "schema", "summary", "entries")
+	assertJSONSchemaUncoveredUnknown(t, schema)
 	assertYAMLConfig(t)
+}
+
+func assertJSONSchemaUncoveredUnknown(t *testing.T, schema json.RawMessage) {
+	t.Helper()
+
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(schema, &document); err != nil {
+		t.Fatalf("JSON Schema v1 is invalid: %v", err)
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(document["properties"], &properties); err != nil {
+		t.Fatalf("JSON Schema v1 properties is invalid: %v", err)
+	}
+	raw, ok := properties["uncovered_unknown"]
+	if !ok {
+		t.Fatal("JSON Schema v1 missing properties.uncovered_unknown")
+	}
+	var unknown map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &unknown); err != nil {
+		t.Fatalf("properties.uncovered_unknown is invalid: %v", err)
+	}
+	if string(unknown["type"]) != `"array"` {
+		t.Errorf("uncovered_unknown.type = %s, want \"array\"", unknown["type"])
+	}
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(unknown["items"], &item); err != nil {
+		t.Fatalf("uncovered_unknown.items is invalid: %v", err)
+	}
+	var itemProperties map[string]json.RawMessage
+	if err := json.Unmarshal(item["properties"], &itemProperties); err != nil {
+		t.Fatalf("uncovered_unknown.items.properties is invalid: %v", err)
+	}
+	for _, key := range []string{"id", "file", "line"} {
+		if _, ok := itemProperties[key]; !ok {
+			t.Errorf("uncovered_unknown.items.properties missing %q", key)
+		}
+	}
 }
 
 func assertThresholdRatchet(t *testing.T, config map[string]any) {
