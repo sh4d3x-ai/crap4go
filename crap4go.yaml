@@ -1,5 +1,4 @@
 version: 1
-threshold: 30
 sources:
   - "./..."
 exclude:
@@ -7,7 +6,7 @@ exclude:
   - "internal/mocks/**"
 crap:
   enabled: true
-  threshold: 30
+  threshold: 20
 coverage:
   profile: coverage.out
   run_tests: false

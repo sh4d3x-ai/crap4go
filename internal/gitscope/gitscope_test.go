@@ -4,8 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestOSRunnerRunGitVersion(t *testing.T) {
+	t.Parallel()
+
+	out, err := (OSRunner{}).Run(context.Background(), t.TempDir(), "--version")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !strings.HasPrefix(string(out), "git version ") {
+		t.Fatalf("Run() output = %q, want prefix %q", string(out), "git version ")
+	}
+}
 
 func TestConsumeHunkLine(t *testing.T) {
 	t.Parallel()
@@ -102,10 +115,12 @@ func TestChangedFilesRenamesUntrackedAndErrors(t *testing.T) {
 
 func TestChangedLines(t *testing.T) {
 	t.Parallel()
+	const sha = "0123456789abcdef0123456789abcdef01234567"
 	r := &fakeRunner{responses: map[string][]byte{
-		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}): []byte("/repo\n"),
-		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):   []byte("\n"),
-		fmt.Sprint([]string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "HEAD", "--"}): []byte("diff --git a/a.go b/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n+++ y\n@@ -10 +10 @@\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}):                               []byte("/repo\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):                                 []byte("\n"),
+		fmt.Sprint([]string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}): []byte(sha + "\n"),
+		fmt.Sprint([]string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--end-of-options", sha, "--"}): []byte("diff --git a/a.go b/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n+++ y\n@@ -10 +10 @@\n"),
 	}, errs: map[string]error{}}
 	ranges, err := ChangedLines(context.Background(), r, "/repo", "HEAD")
 	if err != nil {
@@ -123,10 +138,12 @@ func TestChangedLines(t *testing.T) {
 
 func TestChangedLinesDeletionQuotedAndMultiFile(t *testing.T) {
 	t.Parallel()
-	diffArgs := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "HEAD", "--"}
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	diffArgs := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--end-of-options", sha, "--"}
 	r := &fakeRunner{responses: map[string][]byte{
-		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}): []byte("/repo\n"),
-		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):   []byte("module/\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-toplevel"}):                               []byte("/repo\n"),
+		fmt.Sprint([]string{"rev-parse", "--show-prefix"}):                                 []byte("module/\n"),
+		fmt.Sprint([]string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}): []byte(sha + "\n"),
 		fmt.Sprint(diffArgs): []byte("diff --git a/module/pkg/a.go b/module/pkg/a.go\n+++ b/module/pkg/a.go\n@@ -5,0 +6 @@\n@@ -10 +10,0 @@\ndiff --git a/module/old.go b/dev/null\n+++ /dev/null\n@@ -20 +0,0 @@\ndiff --git a/module/quoted.go b/module/quoted.go\n+++ b/module/\"pkg space.go\"\n@@ -1 +1,2 @@\n"),
 	}, errs: map[string]error{}}
 

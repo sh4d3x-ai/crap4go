@@ -13,6 +13,7 @@ fmt-check:
 	if [ -n "$$out" ]; then printf '%s\n' "$$out"; exit 1; fi
 
 lint:
+	$(GOLANGCI_LINT) config verify
 	$(GO) vet ./...
 	$(GOLANGCI_LINT) run ./...
 
@@ -20,7 +21,8 @@ vuln:
 	$(GOVULNCHECK) ./...
 
 test:
-	$(GO) test -race -coverprofile=coverage.out ./...
+	$(GO) test -race -shuffle=on -coverprofile=coverage.out ./...
+	$(GO) run ./cmd/checkcoverage 80
 
 selfcheck:
 	$(GO) run ./cmd/crap4go check --coverprofile coverage.out
