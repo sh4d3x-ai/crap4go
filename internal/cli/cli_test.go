@@ -30,6 +30,9 @@ func (f *fakeGitRunner) Run(_ context.Context, _ string, args ...string) ([]byte
 		if len(args) >= 2 && args[1] == "--show-toplevel" {
 			return []byte(".\n"), f.diffErr
 		}
+		if len(args) >= 3 && args[1] == "--verify" {
+			return []byte("0123456789abcdef0123456789abcdef01234567\n"), f.diffErr
+		}
 		return []byte("\n"), f.diffErr
 	}
 	if len(args) > 0 && args[0] == "-c" {
@@ -313,6 +316,141 @@ func TestInitRefusesOverwriteAndForceOverwrites(t *testing.T) {
 	}
 }
 
+func TestInitRefusesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(old) })
+
+	for _, command := range []string{"init", "init --force"} {
+		t.Run(command, func(t *testing.T) {
+			for _, tt := range []struct {
+				name   string
+				target string
+			}{
+				{name: "existing", target: "existing.yaml"},
+				{name: "dangling", target: "missing.yaml"},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					args := []string{"init"}
+					if command == "init --force" {
+						args = append(args, "--force")
+					}
+					testInitRefusesSymlink(t, args, tt.name, tt.target)
+				})
+			}
+		})
+	}
+}
+
+func testInitRefusesSymlink(t *testing.T, args []string, name, target string) {
+	t.Helper()
+	if name == "existing" {
+		if err := os.WriteFile(target, []byte("keep: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, "crap4go.yaml"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Run(args, &out, &errOut); code != 2 {
+		t.Fatalf("init code = %d, want 2; args=%v stderr=%s", code, args, errOut.String())
+	}
+	if name == "existing" {
+		data, readErr := os.ReadFile(target)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(data) != "keep: true\n" {
+			t.Fatalf("symlink target changed: %q", data)
+		}
+	}
+	_ = os.Remove("crap4go.yaml")
+}
+
+func TestDashPrefixedPatternRejected(t *testing.T) {
+	writeCLITestProject(t)
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--", "-exec=./pwn.sh"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if got, want := errOut.String(), "pattern must not start with '-'\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+func TestDashPrefixedConfigSourceRejectedWithExitTwo(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(`version: 1
+sources: ["-exec=./pwn.sh"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"check", "analyze"} {
+		t.Run(command, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := Run([]string{command, "--format", "json"}, &out, &errOut)
+			if code != 2 {
+				t.Fatalf("code = %d, want 2; stderr=%s", code, errOut.String())
+			}
+		})
+	}
+}
+
+func TestDiffBaseDashValueRejectedWithoutCreatingFile(t *testing.T) {
+	writeCLITestProject(t)
+	const output = "should-not-exist.out"
+	gitRunner := &fakeGitRunner{}
+	var out, errOut bytes.Buffer
+	code := RunWithRunner([]string{"check", "--diff-base=--output=" + output, "--format", "json"}, &out, &errOut, gitRunner, &fakeTestRunner{})
+	if code != 2 {
+		t.Fatalf("code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("%s was created or stat failed unexpectedly: %v", output, err)
+	}
+	if len(gitRunner.dirArgs) != 0 || len(gitRunner.diffArgs) != 0 {
+		t.Fatalf("git was invoked for invalid diff-base: dir=%v diff=%v", gitRunner.dirArgs, gitRunner.diffArgs)
+	}
+}
+
+func TestConfigRunTestsIgnoredByCLI(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(`version: 1
+sources: ["./..."]
+coverage:
+  profile: coverage.out
+  run_tests: true
+  required: true
+  missing: zero
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"check", "analyze"} {
+		t.Run(command, func(t *testing.T) {
+			runner := &fakeTestRunner{}
+			var out, errOut bytes.Buffer
+			code := RunWithRunner([]string{command, "--format", "json"}, &out, &errOut, nil, runner)
+			if code != 0 {
+				t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+			}
+			if runner.called {
+				t.Fatal("go test ran from coverage.run_tests without --run-tests")
+			}
+			if !strings.Contains(errOut.String(), "run_tests") {
+				t.Fatalf("missing warning for ignored run_tests: %q", errOut.String())
+			}
+		})
+	}
+}
+
 func TestOutsideGitScopeExitTwo(t *testing.T) {
 	dir := writeCLITestProject(t)
 	for _, flag := range []string{"--changed", "--diff"} {
@@ -341,8 +479,8 @@ func TestDiffBaseForwardedToGit(t *testing.T) {
 	if len(gitRunner.diffArgs) < 2 {
 		t.Fatalf("diff args too short: %v", gitRunner.diffArgs)
 	}
-	if gitRunner.diffArgs[len(gitRunner.diffArgs)-2] != "main" || gitRunner.diffArgs[len(gitRunner.diffArgs)-1] != "--" {
-		t.Fatalf("diff args do not end with main before --: %v", gitRunner.diffArgs)
+	if gitRunner.diffArgs[len(gitRunner.diffArgs)-2] != "0123456789abcdef0123456789abcdef01234567" || gitRunner.diffArgs[len(gitRunner.diffArgs)-1] != "--" {
+		t.Fatalf("diff args do not end with resolved SHA before --: %v", gitRunner.diffArgs)
 	}
 	if !containsArg(gitRunner.diffArgs, "--unified=0") {
 		t.Fatalf("diff args missing --unified=0: %v", gitRunner.diffArgs)

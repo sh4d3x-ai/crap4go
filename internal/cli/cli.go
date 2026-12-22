@@ -139,6 +139,11 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	path := "crap4go.yaml"
+	info, lstatErr := os.Lstat(path)
+	if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		_, _ = fmt.Fprintln(stderr, "init config: refusing to write through symlink")
+		return 2
+	}
 	_, err := os.Stat(path)
 	if err == nil && !*force {
 		_, _ = fmt.Fprintln(stderr, "config already exists; use --force to overwrite")
@@ -148,6 +153,15 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "init config: %v\n", err)
 		return 2
 	}
+	if err := writeInitConfig(path); err != nil {
+		_, _ = fmt.Fprintf(stderr, "init config: %v\n", err)
+		return 2
+	}
+	_, _ = fmt.Fprintf(stdout, "created %s\n", path)
+	return 0
+}
+
+func writeInitConfig(path string) error {
 	defaultYAML := `version: 1
 threshold: 30
 sources: ["./..."]
@@ -163,12 +177,36 @@ coverage:
   required: true
   missing: zero
 `
-	if err := os.WriteFile(path, []byte(defaultYAML), 0o600); err != nil {
-		_, _ = fmt.Fprintf(stderr, "init config: %v\n", err)
-		return 2
+	temp, err := os.CreateTemp(".", ".crap4go.yaml-*")
+	if err != nil {
+		return err
 	}
-	_, _ = fmt.Fprintf(stdout, "created %s\n", path)
-	return 0
+	tempPath := temp.Name()
+	cleanupTemp := true
+	defer func() {
+		_ = temp.Close()
+		if cleanupTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if err := temp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := temp.WriteString(defaultYAML); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	current, lstatErr := os.Lstat(path)
+	if lstatErr == nil && current.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write through symlink")
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	cleanupTemp = false
+	return nil
 }
 
 type cliOptions struct {
@@ -289,7 +327,10 @@ func validateExplicitConfig(opts cliOptions, fsys fs.FS, stderr io.Writer) int {
 
 func prepareProfile(root string, cfg config.Config, opts cliOptions, patterns []string, testRunner TestRunner, stderr io.Writer) (string, int) {
 	var generatedProfile string
-	if opts.runTests || cfg.Coverage.RunTests {
+	if cfg.Coverage.RunTests && !opts.runSet {
+		_, _ = fmt.Fprintln(stderr, "warning: coverage.run_tests in crap4go.yaml ignored; pass --run-tests to run go test")
+	}
+	if opts.runTests {
 		var err error
 		generatedProfile, err = runTests(root, patternsFor(cfg, patterns), testRunner)
 		if err != nil {
@@ -453,6 +494,14 @@ func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOpti
 	flags.StringVar(&opts.diffBase, "diff-base", "", "")
 	if err := flags.Parse(args); err != nil {
 		return opts, nil, err
+	}
+	for _, pattern := range flags.Args() {
+		if strings.HasPrefix(strings.TrimSpace(pattern), "-") {
+			return opts, nil, fmt.Errorf("pattern must not start with '-'")
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(opts.diffBase), "-") {
+		return opts, nil, fmt.Errorf("--diff-base must not start with '-'")
 	}
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
