@@ -4,8 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestOSRunnerRunGitVersion(t *testing.T) {
+	t.Parallel()
+
+	out, err := (OSRunner{}).Run(context.Background(), t.TempDir(), "--version")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !strings.HasPrefix(string(out), "git version ") {
+		t.Fatalf("Run() output = %q, want prefix %q", string(out), "git version ")
+	}
+}
 
 func TestConsumeHunkLine(t *testing.T) {
 	t.Parallel()
