@@ -15,7 +15,15 @@ linters:
     - exhaustive
     - copyloopvar
     - intrange
+    - nolintlint
+    - gocritic
+    - nestif
+    - unparam
+    - misspell
   settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     gocyclo:
       min-complexity: 15
     gocognit:

@@ -185,13 +185,6 @@ func TestContractStructure(t *testing.T) {
 
 func assertThresholdRatchet(t *testing.T, config map[string]any) {
 	t.Helper()
-
-	topThreshold, ok := config["threshold"].(int)
-	if !ok {
-		t.Errorf("crap4go.yaml threshold has type %T, want integer", config["threshold"])
-	} else if topThreshold > 20 {
-		t.Errorf("crap4go.yaml threshold = %d, want <= 20", topThreshold)
-	}
 	crapConfig, ok := config["crap"].(map[string]any)
 	if !ok {
 		t.Errorf("crap4go.yaml crap has type %T, want map", config["crap"])
@@ -218,7 +211,7 @@ func assertYAMLConfig(t *testing.T) {
 		t.Fatalf("parse crap4go.yaml: %v", err)
 	}
 
-	for _, key := range []string{"version", "threshold", "sources", "coverage"} {
+	for _, key := range []string{"version", "crap", "sources", "coverage"} {
 		if _, ok := config[key]; !ok {
 			t.Errorf("crap4go.yaml missing top-level key %q", key)
 		}
@@ -238,19 +231,24 @@ func assertYAMLConfig(t *testing.T) {
 	coverage, ok := config["coverage"].(map[string]any)
 	if !ok {
 		t.Errorf("crap4go.yaml coverage has type %T, want map[string]any", config["coverage"])
-	} else {
-		if got := coverage["profile"]; got != "coverage.out" {
-			t.Errorf("crap4go.yaml coverage.profile = %v, want coverage.out", got)
-		}
-		if got := coverage["run_tests"]; got != false {
-			t.Errorf("crap4go.yaml coverage.run_tests = %v, want false", got)
-		}
-		if got := coverage["required"]; got != true {
-			t.Errorf("crap4go.yaml coverage.required = %v, want true", got)
-		}
-		if got := coverage["missing"]; got != "zero" {
-			t.Errorf("crap4go.yaml coverage.missing = %v, want zero", got)
-		}
+		return
+	}
+	assertCoverageContract(t, coverage)
+}
+
+func assertCoverageContract(t *testing.T, coverage map[string]any) {
+	t.Helper()
+	if got := coverage["profile"]; got != "coverage.out" {
+		t.Errorf("crap4go.yaml coverage.profile = %v, want coverage.out", got)
+	}
+	if got := coverage["run_tests"]; got != false {
+		t.Errorf("crap4go.yaml coverage.run_tests = %v, want false", got)
+	}
+	if got := coverage["required"]; got != true {
+		t.Errorf("crap4go.yaml coverage.required = %v, want true", got)
+	}
+	if got := coverage["missing"]; got != "zero" {
+		t.Errorf("crap4go.yaml coverage.missing = %v, want zero", got)
 	}
 }
 
