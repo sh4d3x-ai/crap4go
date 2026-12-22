@@ -3,6 +3,7 @@ package contract_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,13 +58,23 @@ func TestE2EModuleJSONFixture(t *testing.T) {
 	}
 }
 
+func readWorkflow(name string) ([]byte, error) {
+	switch name {
+	case "ci.yml":
+		return os.ReadFile("../../.github/workflows/ci.yml")
+	case "release.yml":
+		return os.ReadFile("../../.github/workflows/release.yml")
+	default:
+		return nil, fmt.Errorf("unknown workflow name %q", name)
+	}
+}
+
 func TestReleaseSupplyChainWorkflow(t *testing.T) {
 	t.Parallel()
 	fullSHAPattern := regexp.MustCompile(`@[0-9a-f]{40}(?:\s+#.*)?$`)
 
 	for _, name := range []string{"ci.yml", "release.yml"} {
-		path := filepath.Join("../../.github/workflows", name)
-		data, err := os.ReadFile(path)
+		data, err := readWorkflow(name)
 		if err != nil {
 			t.Fatalf("read workflow %s: %v", name, err)
 		}
@@ -102,6 +113,15 @@ func TestReleaseSupplyChainWorkflow(t *testing.T) {
 	}
 	if !strings.Contains(releaseText, "id-token: write") {
 		t.Error("release job missing id-token permission for provenance")
+	}
+}
+
+func TestReadWorkflowUnknownName(t *testing.T) {
+	t.Parallel()
+
+	_, err := readWorkflow("unknown.yml")
+	if err == nil {
+		t.Fatal("readWorkflow() error = nil, want unknown workflow error")
 	}
 }
 
@@ -163,6 +183,28 @@ func TestContractStructure(t *testing.T) {
 	assertYAMLConfig(t)
 }
 
+func assertThresholdRatchet(t *testing.T, config map[string]any) {
+	t.Helper()
+
+	topThreshold, ok := config["threshold"].(int)
+	if !ok {
+		t.Errorf("crap4go.yaml threshold has type %T, want integer", config["threshold"])
+	} else if topThreshold > 20 {
+		t.Errorf("crap4go.yaml threshold = %d, want <= 20", topThreshold)
+	}
+	crapConfig, ok := config["crap"].(map[string]any)
+	if !ok {
+		t.Errorf("crap4go.yaml crap has type %T, want map", config["crap"])
+		return
+	}
+	crapThreshold, ok := crapConfig["threshold"].(int)
+	if !ok {
+		t.Errorf("crap4go.yaml crap.threshold has type %T, want integer", crapConfig["threshold"])
+	} else if crapThreshold > 20 {
+		t.Errorf("crap4go.yaml crap.threshold = %d, want <= 20", crapThreshold)
+	}
+}
+
 func assertYAMLConfig(t *testing.T) {
 	t.Helper()
 
@@ -184,9 +226,7 @@ func assertYAMLConfig(t *testing.T) {
 	if got := config["version"]; got != 1 {
 		t.Errorf("crap4go.yaml version = %v, want 1", got)
 	}
-	if got := config["threshold"]; got != 30 {
-		t.Errorf("crap4go.yaml threshold = %v, want 30", got)
-	}
+	assertThresholdRatchet(t, config)
 
 	sources, ok := config["sources"].([]any)
 	if !ok {
