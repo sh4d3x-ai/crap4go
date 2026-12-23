@@ -151,6 +151,8 @@ func readWorkflow(name string) ([]byte, error) {
 		return os.ReadFile("../../.github/workflows/ci.yml")
 	case "release.yml":
 		return os.ReadFile("../../.github/workflows/release.yml")
+	case "nightly.yml":
+		return os.ReadFile("../../.github/workflows/nightly.yml")
 	default:
 		return nil, fmt.Errorf("unknown workflow name %q", name)
 	}
@@ -160,7 +162,7 @@ func TestReleaseSupplyChainWorkflow(t *testing.T) {
 	t.Parallel()
 	fullSHAPattern := regexp.MustCompile(`@[0-9a-f]{40}(?:\s+#.*)?$`)
 
-	for _, name := range []string{"ci.yml", "release.yml"} {
+	for _, name := range []string{"ci.yml", "release.yml", "nightly.yml"} {
 		data, err := readWorkflow(name)
 		if err != nil {
 			t.Fatalf("read workflow %s: %v", name, err)
@@ -204,6 +206,147 @@ func TestReleaseSupplyChainWorkflow(t *testing.T) {
 	if !strings.Contains(releaseText, "id-token: write") {
 		t.Error("release job missing id-token permission for provenance")
 	}
+
+	assertNightlyWorkflow(t)
+}
+
+func TestAssertNightlyWorkflowRejectsWrongConditions(t *testing.T) {
+	data := []byte(`jobs:
+  fuzz:
+    steps:
+      - name: Fuzz FuzzConfig
+        id: fuzz_config
+        if: ${{ failure() }}
+      - name: Fuzz FuzzCoverageParser
+        id: fuzz_coverage
+        if: ${{ failure() }}
+      - name: Upload fuzz crash corpora
+        if: ${{ always() }}
+        with:
+          if-no-files-found: ignore
+`)
+	if errors := validateNightlyWorkflow(data); len(errors) == 0 {
+		t.Fatal("wrong nightly workflow conditions were accepted")
+	}
+}
+
+func validateNightlyWorkflow(data []byte) []string {
+	var nightly map[string]any
+	if err := yaml.Unmarshal(data, &nightly); err != nil {
+		return []string{"nightly workflow must be valid YAML"}
+	}
+	jobs, _ := nightly["jobs"].(map[string]any)
+	fuzz, _ := jobs["fuzz"].(map[string]any)
+	steps, _ := fuzz["steps"].([]any)
+	errors := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, raw := range steps {
+		step, _ := raw.(map[string]any)
+		id, _ := step["id"].(string)
+		if id == "fuzz_config" || id == "fuzz_coverage" {
+			seen[id] = true
+			if step["if"] != "${{ always() }}" {
+				errors = append(errors, id+" must use if: always()")
+			}
+		}
+		name, _ := step["name"].(string)
+		if name == "Upload fuzz crash corpora" {
+			if step["if"] != "${{ failure() }}" {
+				errors = append(errors, "upload step must use if: failure()")
+			}
+			with, _ := step["with"].(map[string]any)
+			if with["if-no-files-found"] != "warn" {
+				errors = append(errors, "upload step must set if-no-files-found: warn")
+			}
+		}
+	}
+	for _, id := range []string{"fuzz_config", "fuzz_coverage"} {
+		if !seen[id] {
+			errors = append(errors, id+" step missing")
+		}
+	}
+	return errors
+}
+
+func assertNightlyWorkflow(t *testing.T) {
+	t.Helper()
+
+	nightlyData, err := readWorkflow("nightly.yml")
+	if err != nil {
+		t.Fatalf("read nightly workflow: %v", err)
+	}
+	nightlyText := string(nightlyData)
+	for _, marker := range []string{
+		"cron: '0 3 * * 1'",
+		"workflow_dispatch:",
+		"permissions:",
+		"contents: read",
+		"continue-on-error: true",
+		"github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.1",
+		"go test -run=^$ -fuzz=^FuzzComplexity$ -fuzztime=60s ./internal/complexity",
+		"go test -run=^$ -fuzz=^FuzzConfig$ -fuzztime=60s ./internal/config",
+		"go test -run=^$ -fuzz=^FuzzCoverageParser$ -fuzztime=60s ./internal/coverage",
+		`timeout 18m "$(go env GOPATH)/bin/gremlins" unleash ./internal/score ./internal/complexity ./internal/coverage ./internal/config`,
+		"GITHUB_STEP_SUMMARY",
+		// RED: crash-corpus upload contract.
+		"if: ${{ failure() }}",
+		"internal/complexity/testdata/fuzz",
+		"internal/config/testdata/fuzz",
+		"internal/coverage/testdata/fuzz",
+		"if-no-files-found: warn",
+		"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+		"name: fuzz-crash-corpora",
+		// RED: per-target outcomes must survive earlier target failures.
+		"id: fuzz_complexity",
+		"id: fuzz_config",
+		"id: fuzz_coverage",
+		"steps.fuzz_complexity.outcome",
+		"steps.fuzz_config.outcome",
+		"steps.fuzz_coverage.outcome",
+	} {
+		if !strings.Contains(nightlyText, marker) {
+			t.Errorf("nightly workflow missing marker %q", marker)
+		}
+	}
+	if strings.Contains(nightlyText, "if-no-files-found: ignore") {
+		t.Error("nightly workflow must not hide missing fuzz corpora with if-no-files-found: ignore")
+	}
+
+	var nightly map[string]any
+	if err := yaml.Unmarshal(nightlyData, &nightly); err != nil {
+		t.Fatalf("parse nightly workflow: %v", err)
+	}
+	permissions, ok := nightly["permissions"].(map[string]any)
+	if !ok || permissions["contents"] != "read" {
+		t.Error("nightly workflow permissions.contents must be read")
+	}
+	jobs, ok := nightly["jobs"].(map[string]any)
+	if !ok {
+		t.Fatal("nightly workflow missing jobs map")
+	}
+	for _, message := range validateNightlyWorkflow(nightlyData) {
+		t.Error(message)
+	}
+	for _, jobSpec := range []struct {
+		name    string
+		timeout int
+	}{
+		{name: "fuzz", timeout: 15},
+		{name: "mutation", timeout: 20},
+	} {
+		jobName := jobSpec.name
+		job, ok := jobs[jobName].(map[string]any)
+		if !ok {
+			t.Errorf("nightly workflow missing %s job", jobName)
+			continue
+		}
+		if job["continue-on-error"] != true {
+			t.Errorf("nightly %s job must set continue-on-error: true", jobName)
+		}
+		if job["timeout-minutes"] != jobSpec.timeout {
+			t.Errorf("nightly %s job timeout-minutes = %v, want %d", jobName, job["timeout-minutes"], jobSpec.timeout)
+		}
+	}
 }
 
 func TestReadWorkflowUnknownName(t *testing.T) {
@@ -234,6 +377,8 @@ func TestContractStructure(t *testing.T) {
 		"`crap4go init [--force]`",
 		"`crap4go version` / `--version`",
 		"## 2. Flags (`analyze` and `check`)",
+		"Flags may appear before or after positional",
+		"`--` ends flag parsing",
 		"--config",
 		"--threshold",
 		"--coverprofile",
@@ -243,6 +388,8 @@ func TestContractStructure(t *testing.T) {
 		"--diff-base",
 		"--format",
 		"--top",
+		"--baseline",
+		"--write-baseline",
 		"`--diff` compares the working tree against `HEAD`",
 		"`--diff-base <ref>` compares the working tree against `git merge-base <ref> HEAD`",
 		"untracked, non-ignored `.go` files",
@@ -258,7 +405,26 @@ func TestContractStructure(t *testing.T) {
 		"## 3. Config File (`crap4go.yaml`)",
 		"sources:",
 		"coverage:",
+		"coverage.min_total",
+		"baseline:",
+		"baseline.file",
+		"[baselined]",
+		"baselined_violations",
+		`"baselined"`,
+		"crap.severity",
+		"crap.overrides",
+		"[warn]",
+		`"warnings"`,
+		`"threshold": { "type": "number", "minimum": 0 }`,
+		`"severity": { "enum": ["error", "warning"] }`,
+		"total_coverage",
+		"min_total_coverage",
 		"## 4. Output Formats",
+		"### GitHub Actions (`--format github`)",
+		"::error file=<escapedFile>,line=<line>,title=CRAP violation::<escapedID>",
+		"::warning file=<escapedFile>,line=<line>,title=CRAP warning::<escapedID>",
+		"Property values escape",
+		"Default console and JSON output",
 		"uncovered-unknown: <id> · <file>:<line>",
 		`"uncovered_unknown"`,
 		`"required": ["id", "file", "line"]`,

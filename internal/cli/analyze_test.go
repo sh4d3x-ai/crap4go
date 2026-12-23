@@ -496,3 +496,536 @@ func assertMissingSkipFormat(t *testing.T, format string) {
 		t.Errorf("console stdout missing uncovered_unknown:\n%s", out.String())
 	}
 }
+
+func TestRunAnalyzeFormatGitHub(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("p/a.go", []byte("package p\n\nfunc F() int {\n\tif true { return 1 }\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceTime := time.Unix(1_700_000_000, 0)
+	profileTime := sourceTime.Add(time.Hour)
+	if err := os.Chtimes("p/a.go", sourceTime, sourceTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes("coverage.out", profileTime, profileTime); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "github", "--threshold", "0"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("violation code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "::error file=p/a.go,line=3,title=CRAP violation::") {
+		t.Errorf("GitHub stdout missing violation annotation:\n%s", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = Run([]string{"analyze", "--format", "github", "--threshold", "100"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("clean code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("clean GitHub stdout = %q, want empty", out.String())
+	}
+}
+
+func TestRunAnalyzeInvalidFormatExits2(t *testing.T) {
+	writeCLITestProject(t)
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "xml"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("invalid format code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "must be console, json, or github") {
+		t.Errorf("stderr = %q, want github-aware invalid format diagnostic", errOut.String())
+	}
+}
+
+func writeMinTotalCoverageProfile(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile("coverage.out", []byte("mode: set\nexample.com/test/p/a.go:2.1,2.10 8 1\nexample.com/test/p/a.go:3.1,3.10 2 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeMinTotalConfig(t *testing.T, minimum string) {
+	t.Helper()
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\ncoverage:\n  profile: coverage.out\n  required: true\n  min_total: "+minimum+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunCheckMinTotalPass(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	writeMinTotalConfig(t, "50")
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "console"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "total coverage: 80.00% (minimum 50.00%)") {
+		t.Fatalf("stdout missing total coverage line:\n%s", out.String())
+	}
+}
+
+func TestRunCheckMinTotalFail(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	writeMinTotalConfig(t, "90")
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "console"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("check code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "total coverage 80.00% is below minimum 90.00%") {
+		t.Fatalf("stderr = %q, want minimum coverage diagnostic", errOut.String())
+	}
+}
+
+func TestRunCheckWriteBaselineStillAppliesMinTotal(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	writeMinTotalConfig(t, "90")
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--write-baseline", "--baseline", "baseline.json", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+	if _, err := os.Stat("baseline.json"); err != nil {
+		t.Fatalf("baseline must be written before min_total gate: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "total coverage 80.00% is below minimum 90.00%") {
+		t.Fatalf("stderr = %q, want minimum coverage diagnostic", errOut.String())
+	}
+}
+
+func TestRunCheckInvalidMinTotalExits2(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	writeMinTotalConfig(t, "150")
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("check code = %d, want 2; stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunCheckMinTotalMissingRequiredProfileExits3(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalConfig(t, "90")
+	if err := os.Remove("coverage.out"); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 3 {
+		t.Fatalf("check code = %d, want 3; stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunAnalyzeIgnoresMinTotal(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	writeMinTotalConfig(t, "90")
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "console"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("analyze code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "total coverage:") || strings.Contains(errOut.String(), "below minimum") {
+		t.Fatalf("analyze unexpectedly applied min_total: stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+}
+
+func TestRunCheckTestAssertionsWarningExits0(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "weak_test.go"), []byte("package p\nimport \"testing\"\nfunc TestWeak(t *testing.T) { F() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\nexclude: [\"**/*_test.go\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: warning\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	want := "warning: test TestWeak has no assertion (p/weak_test.go:"
+	if !strings.Contains(errOut.String(), want) {
+		t.Fatalf("stderr = %q, want %q", errOut.String(), want)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, out.String())
+	}
+}
+
+func TestRunCheckTestAssertionsParseErrorExits3(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "broken_test.go"), []byte("package p\nfunc TestBroken(t *testing.T {\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\nexclude: [\"**/*_test.go\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: warning\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 3 {
+		t.Fatalf("code = %d, want 3; stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunCheckTestAssertionsHonorsTopLevelExclude(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "excluded_test.go"), []byte("package p\nimport \"testing\"\nfunc TestExcluded(t *testing.T) { F() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\nexclude: [\"p/excluded_test.go\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(errOut.String(), "TestExcluded") {
+		t.Fatalf("top-level exclude was ignored: %q", errOut.String())
+	}
+}
+
+func TestRunCheckTestAssertionsHonorsExplicitExclude(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "weak_test.go"), []byte("package p\nimport \"testing\"\nfunc TestWeak(t *testing.T) { F() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: error\n    exclude: [\"**/*_test.go\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(errOut.String(), "has no assertion") {
+		t.Fatalf("explicit exclude was ignored: %q", errOut.String())
+	}
+}
+
+func TestRunCheckTestAssertionsErrorExits1(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "weak_test.go"), []byte("package p\nimport \"testing\"\nfunc TestWeak(t *testing.T) { F() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\nexclude: [\"**/*_test.go\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "error: test TestWeak has no assertion") {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+}
+
+func TestRunAnalyzeSkipsTestAssertions(t *testing.T) {
+	dir := writeCLITestProject(t)
+	if err := os.WriteFile(filepath.Join(dir, "p", "weak_test.go"), []byte("package p\nimport \"testing\"\nfunc TestWeak(t *testing.T) { F() }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\nsources: [\"./...\"]\nexclude: [\"**/*_test.go\"]\ntests:\n  no_assertions:\n    enabled: true\n    severity: error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(errOut.String(), "has no assertion") {
+		t.Fatalf("analyze unexpectedly ran test gate: %q", errOut.String())
+	}
+}
+
+func TestRunCheckWithoutMinTotalUnchanged(t *testing.T) {
+	writeCLITestProject(t)
+	writeMinTotalCoverageProfile(t)
+	if err := os.WriteFile("crap4go.yaml", []byte("version: 1\ncoverage:\n  profile: coverage.out\n  required: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	var document struct {
+		Summary map[string]any `json:"summary"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := document.Summary["total_coverage"]; ok {
+		t.Error("JSON unexpectedly contains total_coverage")
+	}
+	if _, ok := document.Summary["min_total_coverage"]; ok {
+		t.Error("JSON unexpectedly contains min_total_coverage")
+	}
+}
+
+func TestRunAnalyzeFirstMatchingOverrideWins(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(`crap:
+  threshold: 0
+  severity: error
+  overrides:
+    - path: "p/**"
+      threshold: 100
+      severity: warning
+    - path: "p/a.go"
+      threshold: 0
+      severity: error
+coverage:
+  profile: coverage.out
+  required: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("Run() code = %d, want 0 (first override warning), stderr=%s", code, errOut.String())
+	}
+	var document struct {
+		Entries []struct {
+			Threshold float64 `json:"threshold"`
+			Severity  string  `json:"severity"`
+		} `json:"entries"`
+		Summary struct {
+			Violations int `json:"violations"`
+			Warnings   int `json:"warnings"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(document.Entries))
+	}
+	if document.Entries[0].Threshold != 100 || document.Entries[0].Severity != "warning" {
+		t.Errorf("entry override = threshold %v severity %q, want 100/warning", document.Entries[0].Threshold, document.Entries[0].Severity)
+	}
+	if document.Summary.Violations != 0 || document.Summary.Warnings != 0 {
+		t.Errorf("summary violations/warnings = %d/%d, want 0/0", document.Summary.Violations, document.Summary.Warnings)
+	}
+}
+
+type thresholdFallbackEntry struct {
+	File      string   `json:"file"`
+	Threshold *float64 `json:"threshold"`
+	Severity  string   `json:"severity"`
+	Violation bool     `json:"violation"`
+}
+
+func assertThresholdFallbackEntries(t *testing.T, entries []thresholdFallbackEntry) {
+	t.Helper()
+	byFile := make(map[string]thresholdFallbackEntry, len(entries))
+	for _, entry := range entries {
+		byFile[entry.File] = entry
+	}
+	matched, ok := byFile["p/a.go"]
+	if !ok {
+		t.Fatal("missing matched p/a.go entry")
+	}
+	if matched.Threshold == nil || *matched.Threshold != 100 || matched.Severity != "warning" || matched.Violation {
+		t.Errorf("matched override entry = %+v, want threshold 100/warning/non-violating", matched)
+	}
+	unmatched, ok := byFile["p/b.go"]
+	if !ok {
+		t.Fatal("missing non-matching p/b.go entry")
+	}
+	if !unmatched.Violation {
+		t.Error("non-matching entry violation = false, want true using fallback 0")
+	}
+	if unmatched.Threshold != nil {
+		t.Errorf("non-matching entry threshold = %v, want omitted fallback", *unmatched.Threshold)
+	}
+}
+
+func TestRunAnalyzeThresholdOverrideFallbackOnly(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("p/b.go", []byte("package p\n\nfunc G() int { return 2 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte(`crap:
+  threshold: 30
+  severity: error
+  overrides:
+    - path: "p/a.go"
+      threshold: 100
+      severity: warning
+coverage:
+  profile: coverage.out
+  required: false
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--threshold", "0", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("Run() code = %d, want 1 (non-matching fallback is an error violation), stderr=%s", code, errOut.String())
+	}
+	var document struct {
+		Threshold float64                  `json:"threshold"`
+		Entries   []thresholdFallbackEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Threshold != 0 {
+		t.Errorf("fallback threshold = %v, want 0", document.Threshold)
+	}
+	assertThresholdFallbackEntries(t, document.Entries)
+}
+
+func TestRunAnalyzeWarningViolationExits0(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("p/a.go", []byte("package p\n\nfunc F() int {\n\tif true { return 1 }\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte(`crap:
+  threshold: 0
+  severity: warning
+coverage:
+  profile: coverage.out
+  required: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--format", "console"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("Run() code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "[warn]") {
+		t.Errorf("console missing [warn] marker:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "warnings") {
+		t.Errorf("console missing warnings summary:\n%s", out.String())
+	}
+}
+
+func TestRunAnalyzeErrorViolationExits1(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("p/a.go", []byte("package p\n\nfunc F() int {\n\tif true { return 1 }\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte(`crap:
+  threshold: 0
+  severity: error
+coverage:
+  profile: coverage.out
+  required: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("Run() code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunAnalyzeWriteBaselineAndCheck(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("p/a.go", []byte("package p\n\nfunc F() int {\n\tif true { return 1 }\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte("crap:\n  threshold: 0\ncoverage:\n  profile: coverage.out\n  required: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--write-baseline", "--baseline", "baseline.json", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("write baseline code = %d, stderr=%s", code, errOut.String())
+	}
+	data, err := os.ReadFile("baseline.json")
+	if err != nil {
+		t.Fatalf("baseline file: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("baseline file is empty")
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = Run([]string{"check", "--baseline", "baseline.json", "--format", "json"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("unchanged check code = %d, stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"baselined": true`) {
+		t.Fatalf("unchanged check missing baselined marker: %s", out.String())
+	}
+
+	if err := os.WriteFile("p/a.go", []byte("package p\n\nfunc F() int {\n\tif true { if true { return 1 } }\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	code = Run([]string{"check", "--baseline", "baseline.json", "--format", "json"}, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("worsened check code = %d, want 1, stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunAnalyzeMissingExplicitBaselineExits2(t *testing.T) {
+	writeCLITestProject(t)
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--baseline", "missing.json"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("code = %d, want 2, stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunAnalyzeWriteBaselineRefusesSymlink(t *testing.T) {
+	writeCLITestProject(t)
+	target := "target.json"
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, "baseline.json"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"analyze", "--write-baseline", "--baseline", "baseline.json"}, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("code = %d, want 2, stderr=%s", code, errOut.String())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("symlink target changed: %q", data)
+	}
+}

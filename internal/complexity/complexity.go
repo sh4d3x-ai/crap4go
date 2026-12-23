@@ -113,7 +113,7 @@ func walkAnalyzableFiles(fsys fs.FS, modulePath string, opts Options) ([]Unit, i
 			return nil
 		}
 		matchedFiles++
-		fileUnits, err := analyzeFile(fsys, file, modulePath)
+		fileUnits, err := analyzeFileData(file, data, modulePath)
 		if err != nil {
 			return err
 		}
@@ -140,18 +140,10 @@ func isAnalyzableSourceFile(file string) bool {
 	return strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go")
 }
 
-func analyzeFile(fsys fs.FS, file, modulePath string) ([]Unit, error) {
+func analyzeFileData(file string, data []byte, modulePath string) ([]Unit, error) {
 	if !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
 		return nil, nil
 	}
-	data, err := fs.ReadFile(fsys, file)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", file, err)
-	}
-	if isGenerated(data) {
-		return nil, nil
-	}
-
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, file, data, parser.AllErrors)
 	if err != nil {
@@ -335,6 +327,11 @@ func sourceSelected(file string, opts Options) bool {
 		}
 	}
 	return false
+}
+
+// MatchPattern reports whether file matches the configured ** glob pattern.
+func MatchPattern(file, pattern string) bool {
+	return matchesPattern(file, pattern)
 }
 
 func matchesPattern(file, pattern string) bool {

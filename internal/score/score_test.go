@@ -207,3 +207,40 @@ func TestEvaluateRejectsInvalidCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluatePerUnitThresholdAndWarningSeverity(t *testing.T) {
+	t.Parallel()
+
+	warningThreshold := 6.0
+	errorThreshold := 30.0
+	units := []UnitInput{
+		{ID: "pkg.Warning", File: "p/a.go", Line: 1, Complexity: 4, Threshold: &warningThreshold, Severity: SeverityWarning},
+		{ID: "pkg.Error", File: "p/b.go", Line: 1, Complexity: 5, Threshold: &errorThreshold, Severity: SeverityError},
+		{ID: "pkg.Default", File: "p/c.go", Line: 1, Complexity: 3},
+	}
+	stats := map[string]StatementStats{
+		"p/a.go:1": {Cov: 0},
+		"p/b.go:1": {Cov: 0},
+		"p/c.go:1": {Cov: 0},
+	}
+	got, err := Evaluate(units, stats, 10, MissingZero)
+	if err != nil {
+		t.Fatalf("Evaluate() error = %v", err)
+	}
+	byID := make(map[string]Entry)
+	for _, entry := range got.Entries {
+		byID[entry.ID] = entry
+	}
+	if !byID["pkg.Warning"].Violation || byID["pkg.Warning"].Severity != SeverityWarning {
+		t.Errorf("warning entry = %+v, want violation and warning severity", byID["pkg.Warning"])
+	}
+	if byID["pkg.Error"].Violation || byID["pkg.Error"].Severity != SeverityError {
+		t.Errorf("error boundary entry = %+v, want strict threshold equality and error severity", byID["pkg.Error"])
+	}
+	if byID["pkg.Default"].Threshold != 10 || byID["pkg.Default"].Severity != SeverityError {
+		t.Errorf("default entry = %+v, want threshold 10 severity error", byID["pkg.Default"])
+	}
+	if got.Summary.Violations != 1 || got.Summary.Warnings != 1 {
+		t.Errorf("summary = %+v, want 1 violation and 1 warning", got.Summary)
+	}
+}
