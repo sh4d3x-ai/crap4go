@@ -6,10 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sh4d3x-ai/crap4go/internal/coverage"
+	"github.com/sh4d3x-ai/crap4go/internal/gitscope"
 )
 
 type fakeGitRunner struct {
@@ -154,4 +158,21 @@ func tempProfileDiff(before, after map[string]struct{}) []string {
 	}
 	sort.Strings(added)
 	return added
+}
+
+func TestConvertCoverageRangesSkipsDeletionRanges(t *testing.T) {
+	t.Parallel()
+
+	got := convertCoverageRanges(map[string][]gitscope.LineRange{
+		"p/a.go": {
+			{Start: 4, End: 4, Deletion: true},
+			{Start: 5, End: 7},
+		},
+	})
+	want := map[string][]coverage.LineRange{
+		"p/a.go": {{Start: 5, End: 7}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("convertCoverageRanges() = %#v, want %#v", got, want)
+	}
 }

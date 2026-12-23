@@ -300,6 +300,88 @@ func TestWriteTotalCoverageFields(t *testing.T) {
 	}
 }
 
+func TestWriteChangedCoverageFields(t *testing.T) {
+	t.Parallel()
+
+	changed := 87.654
+	minimum := 90.126
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		Summary: score.Summary{
+			Functions: 1, Violations: 0, MaxCRAP: 1,
+			ChangedCoverage: &changed, MinChangedCoverage: &minimum,
+		},
+	}
+
+	var jsonOutput bytes.Buffer
+	if err := Write(&jsonOutput, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write(JSON) error = %v", err)
+	}
+	var document struct {
+		Summary map[string]any `json:"summary"`
+	}
+	if err := json.Unmarshal(jsonOutput.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Summary["changed_coverage"] != 87.65 {
+		t.Errorf("changed_coverage = %v, want 87.65", document.Summary["changed_coverage"])
+	}
+	if document.Summary["min_changed_coverage"] != 90.13 {
+		t.Errorf("min_changed_coverage = %v, want 90.13", document.Summary["min_changed_coverage"])
+	}
+
+	var consoleOutput bytes.Buffer
+	if err := Write(&consoleOutput, res, WriteOptions{Format: FormatConsole, NoColor: true}); err != nil {
+		t.Fatalf("Write(console) error = %v", err)
+	}
+	text := consoleOutput.String()
+	summaryIndex := strings.Index(text, "max CRAP")
+	changedIndex := strings.Index(text, "changed-line coverage:")
+	if summaryIndex < 0 || changedIndex < 0 || changedIndex <= summaryIndex {
+		t.Errorf("console changed-line line is missing or misplaced:\n%s", text)
+	}
+	if !strings.Contains(text, "changed-line coverage: 87.65% (minimum 90.13%)") {
+		t.Errorf("console missing changed-line coverage line:\n%s", text)
+	}
+}
+
+func TestWriteChangedCoverageUnset(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		Summary:   score.Summary{Functions: 1, Violations: 0, MaxCRAP: 1},
+	}
+
+	var jsonOutput bytes.Buffer
+	if err := Write(&jsonOutput, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write(JSON) error = %v", err)
+	}
+	var document struct {
+		Summary map[string]any `json:"summary"`
+	}
+	if err := json.Unmarshal(jsonOutput.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := document.Summary["changed_coverage"]; ok {
+		t.Errorf("default JSON contains changed_coverage: %s", jsonOutput.String())
+	}
+	if _, ok := document.Summary["min_changed_coverage"]; ok {
+		t.Errorf("default JSON contains min_changed_coverage: %s", jsonOutput.String())
+	}
+
+	var consoleOutput bytes.Buffer
+	if err := Write(&consoleOutput, res, WriteOptions{Format: FormatConsole, NoColor: true}); err != nil {
+		t.Fatalf("Write(console) error = %v", err)
+	}
+	if strings.Contains(consoleOutput.String(), "changed-line coverage") ||
+		strings.Contains(consoleOutput.String(), "(minimum ") {
+		t.Errorf("console unexpectedly contains changed-line coverage:\n%s", consoleOutput.String())
+	}
+}
+
 func TestWriteNegativeTop(t *testing.T) {
 	t.Parallel()
 

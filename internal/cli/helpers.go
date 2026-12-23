@@ -173,3 +173,18 @@ func mapCoverageStats(stats map[string]coverage.StatementStats) map[string]score
 	}
 	return result
 }
+
+func convertCoverageRanges(ranges map[string][]gitscope.LineRange) map[string][]coverage.LineRange {
+	result := make(map[string][]coverage.LineRange, len(ranges))
+	for file, lineRanges := range ranges {
+		converted := make([]coverage.LineRange, 0, len(lineRanges))
+		for _, lineRange := range lineRanges {
+			if lineRange.Deletion {
+				continue
+			}
+			converted = append(converted, coverage.LineRange{Start: lineRange.Start, End: lineRange.End})
+		}
+		result[file] = converted
+	}
+	return result
+}
