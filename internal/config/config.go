@@ -42,11 +42,12 @@ type CrapOverride struct {
 
 // CoverageConfig controls coverage loading and test execution.
 type CoverageConfig struct {
-	Profile  string        `yaml:"profile"`
-	RunTests bool          `yaml:"run_tests"`
-	Required bool          `yaml:"required"`
-	Missing  MissingPolicy `yaml:"missing"`
-	MinTotal *float64      `yaml:"min_total"`
+	Profile    string        `yaml:"profile"`
+	RunTests   bool          `yaml:"run_tests"`
+	Required   bool          `yaml:"required"`
+	Missing    MissingPolicy `yaml:"missing"`
+	MinTotal   *float64      `yaml:"min_total"`
+	MinChanged *float64      `yaml:"min_changed"`
 }
 
 // BaselineConfig controls baseline file selection.
@@ -312,6 +313,15 @@ func validateCoverage(cfg Config) error {
 		}
 		if value < 0 || value > 100 {
 			return fmt.Errorf("coverage.min_total must be between 0 and 100")
+		}
+	}
+	if cfg.Coverage.MinChanged != nil {
+		value := *cfg.Coverage.MinChanged
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return fmt.Errorf("coverage.min_changed must be a finite number")
+		}
+		if value < 0 || value > 100 {
+			return fmt.Errorf("coverage.min_changed must be between 0 and 100")
 		}
 	}
 	return nil

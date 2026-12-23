@@ -160,6 +160,14 @@ func writeJSON(w io.Writer, res score.Result) error {
 		minimum := round2(*res.Summary.MinTotalCoverage)
 		document.Summary.MinTotalCoverage = &minimum
 	}
+	if res.Summary.ChangedCoverage != nil {
+		changed := round2(*res.Summary.ChangedCoverage)
+		document.Summary.ChangedCoverage = &changed
+	}
+	if res.Summary.MinChangedCoverage != nil {
+		minimum := round2(*res.Summary.MinChangedCoverage)
+		document.Summary.MinChangedCoverage = &minimum
+	}
 	if len(res.UncoveredUnknown) > 0 {
 		unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
 		sortUnknown(unknown)
@@ -196,7 +204,10 @@ func writeConsole(w io.Writer, res score.Result, opts WriteOptions) error {
 			return fmt.Errorf("write console report: %w", err)
 		}
 	}
+	return writeConsoleTail(w, res, entries)
+}
 
+func writeConsoleTail(w io.Writer, res score.Result, entries []score.Entry) error {
 	maxCRAP := maxEntryCRAP(entries)
 	warnings := countWarnings(entries)
 	summary := fmt.Sprintf("%d functions, %d violations", len(entries), countViolations(entries))
@@ -214,11 +225,28 @@ func writeConsole(w io.Writer, res score.Result, opts WriteOptions) error {
 			return fmt.Errorf("write console total coverage: %w", err)
 		}
 	}
+	if err := writeChangedCoverage(w, res); err != nil {
+		return err
+	}
 	unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
 	sortUnknown(unknown)
 	for _, item := range unknown {
 		if _, err := fmt.Fprintf(w, "uncovered-unknown: %s · %s:%d\n", item.ID, item.File, item.Line); err != nil {
 			return fmt.Errorf("write console uncovered unknown: %w", err)
+		}
+	}
+	return nil
+}
+
+func writeChangedCoverage(w io.Writer, res score.Result) error {
+	if res.Summary.ChangedCoverage != nil {
+		if res.Summary.MinChangedCoverage != nil {
+			if _, err := fmt.Fprintf(w, "changed-line coverage: %.2f%% (minimum %.2f%%)\n",
+				*res.Summary.ChangedCoverage, *res.Summary.MinChangedCoverage); err != nil {
+				return fmt.Errorf("write console changed-line coverage: %w", err)
+			}
+		} else if _, err := fmt.Fprintf(w, "changed-line coverage: %.2f%%\n", *res.Summary.ChangedCoverage); err != nil {
+			return fmt.Errorf("write console changed-line coverage: %w", err)
 		}
 	}
 	return nil
@@ -281,6 +309,8 @@ type jsonSummary struct {
 	MaxCRAP             float64  `json:"max_crap"`
 	TotalCoverage       *float64 `json:"total_coverage,omitempty"`
 	MinTotalCoverage    *float64 `json:"min_total_coverage,omitempty"`
+	ChangedCoverage     *float64 `json:"changed_coverage,omitempty"`
+	MinChangedCoverage  *float64 `json:"min_changed_coverage,omitempty"`
 }
 
 type jsonEntry struct {
