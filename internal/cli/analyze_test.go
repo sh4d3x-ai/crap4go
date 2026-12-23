@@ -560,6 +560,92 @@ func writeMinTotalConfig(t *testing.T, minimum string) {
 	}
 }
 
+func writeMinChangedProject(t *testing.T, minimum string, profile string) {
+	t.Helper()
+	writeCLITestProject(t)
+	if err := os.WriteFile("coverage.out", []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("crap4go.yaml", []byte(
+		"version: 1\ncoverage:\n  profile: coverage.out\n  required: true\n  min_changed: "+minimum+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func changedLineGitRunner() *fakeGitRunner {
+	return &fakeGitRunner{diffOut: []byte(
+		"diff --git a/p/a.go b/p/a.go\n--- a/p/a.go\n+++ b/p/a.go\n@@ -1,3 +2,3 @@\n+func F() {}\n",
+	)}
+}
+
+func TestRunCheckDiffMinChangedPass(t *testing.T) {
+	writeMinChangedProject(t, "50", "mode: set\nexample.com/test/p/a.go:2.1,2.10 8 1\nexample.com/test/p/a.go:3.1,3.10 2 0\n")
+	var out, errOut bytes.Buffer
+	code := RunWithRunner([]string{"check", "--diff", "--format", "console"}, &out, &errOut, changedLineGitRunner(), &fakeTestRunner{})
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "changed-line coverage: 80.00% (minimum 50.00%)") {
+		t.Fatalf("stdout missing changed-line coverage:\n%s", out.String())
+	}
+}
+
+func TestRunCheckDiffMinChangedFail(t *testing.T) {
+	writeMinChangedProject(t, "90", "mode: set\nexample.com/test/p/a.go:2.1,2.10 5 1\nexample.com/test/p/a.go:3.1,3.10 5 0\n")
+	var out, errOut bytes.Buffer
+	code := RunWithRunner([]string{"check", "--diff", "--format", "console"}, &out, &errOut, changedLineGitRunner(), &fakeTestRunner{})
+	if code != 1 {
+		t.Fatalf("check code = %d, want 1; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "changed-line coverage 50.00% is below minimum 90.00%") {
+		t.Fatalf("stderr = %q, want changed-line minimum diagnostic", errOut.String())
+	}
+}
+
+func TestRunCheckDiffEmptyStatementsPasses(t *testing.T) {
+	writeMinChangedProject(t, "90", "mode: set\n")
+	var out, errOut bytes.Buffer
+	code := RunWithRunner([]string{"check", "--diff", "--format", "console"}, &out, &errOut, changedLineGitRunner(), &fakeTestRunner{})
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "changed-line coverage: 100.00%") {
+		t.Fatalf("stdout missing 100%% changed-line coverage:\n%s", out.String())
+	}
+}
+
+func TestRunCheckMinChangedWithoutDiffIsNoop(t *testing.T) {
+	writeMinChangedProject(t, "90", "mode: set\nexample.com/test/p/a.go:2.1,2.10 5 0\n")
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "console"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "changed-line coverage:") || strings.Contains(errOut.String(), "changed-line coverage") {
+		t.Fatalf("without diff unexpectedly applied min_changed: stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+}
+
+func TestRunCheckUnsetMinChangedLeavesOutputUnchanged(t *testing.T) {
+	writeCLITestProject(t)
+	if err := os.WriteFile("crap4go.yaml", []byte(
+		"version: 1\ncoverage:\n  profile: coverage.out\n  required: true\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := Run([]string{"check", "--format", "console"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("check code = %d, want 0; stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "changed-line coverage:") ||
+		strings.Contains(out.String(), "minimum") ||
+		strings.Contains(errOut.String(), "changed-line coverage") {
+		t.Fatalf("unset min_changed changed output: stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+}
+
 func TestRunCheckMinTotalPass(t *testing.T) {
 	writeCLITestProject(t)
 	writeMinTotalCoverageProfile(t)
@@ -629,6 +715,25 @@ func TestRunCheckMinTotalMissingRequiredProfileExits3(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	code := Run([]string{"check"}, &out, &errOut)
+	if code != 3 {
+		t.Fatalf("check code = %d, want 3; stderr=%s", code, errOut.String())
+	}
+}
+
+func TestRunCheckDiffMinChangedMissingRequiredProfileExits3(t *testing.T) {
+	writeMinChangedProject(t, "90", "mode: set\n")
+	if err := os.Remove("coverage.out"); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := RunWithRunner(
+		[]string{"check", "--diff", "--format", "console"},
+		&out,
+		&errOut,
+		changedLineGitRunner(),
+		&fakeTestRunner{},
+	)
 	if code != 3 {
 		t.Fatalf("check code = %d, want 3; stderr=%s", code, errOut.String())
 	}

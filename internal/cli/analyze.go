@@ -188,7 +188,7 @@ func executeAnalysis(command, root string, fsys fs.FS, cfg config.Config, opts c
 	if err != nil {
 		return reportAnalysisError(err, cfg, patterns, stderr)
 	}
-	units, code := applyGitScope(root, opts, units, gitRunner, stderr)
+	units, changedLines, code := applyGitScope(root, opts, units, gitRunner, stderr)
 	if code != 0 {
 		return code
 	}
@@ -196,7 +196,7 @@ func executeAnalysis(command, root string, fsys fs.FS, cfg config.Config, opts c
 	if code != 0 {
 		return code
 	}
-	code = scoreAndWrite(command, root, units, blocks, cfg, opts, stdout, stderr)
+	code = scoreAndWrite(command, root, units, blocks, changedLines, cfg, opts, stdout, stderr)
 	if code == 3 {
 		return code
 	}
@@ -229,18 +229,22 @@ func reportAnalysisError(err error, cfg config.Config, patterns []string, stderr
 	return 3
 }
 
-func applyGitScope(root string, opts cliOptions, units []complexity.Unit, runner gitscope.Runner, stderr io.Writer) ([]complexity.Unit, int) {
+func applyGitScope(root string, opts cliOptions, units []complexity.Unit, runner gitscope.Runner, stderr io.Writer) ([]complexity.Unit, map[string][]gitscope.LineRange, int) {
 	if opts.changed || opts.diff || opts.diffBase != "" {
 		files, lines, err := gitScope(root, opts, runner)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "git scope error: %v\n", err)
-			return units, 2
+			return units, nil, 2
 		}
 		scopeChanged := opts.changed
 		scopeDiff := opts.diff || opts.diffBase != ""
-		return scopeUnits(units, scopeChanged, files, scopeDiff, lines), 0
+		scoped := scopeUnits(units, scopeChanged, files, scopeDiff, lines)
+		if !scopeDiff {
+			lines = nil
+		}
+		return scoped, lines, 0
 	}
-	return units, 0
+	return units, nil, 0
 }
 
 func loadCoverageBlocks(root string, cfg config.Config, generatedProfile, modulePath string, units []complexity.Unit, stderr io.Writer) ([]coverage.Block, int) {
@@ -323,20 +327,13 @@ func warnStaleProfile(root, profilePath string, units []complexity.Unit, stderr 
 	}
 }
 
-func scoreAndWrite(command, root string, units []complexity.Unit, blocks []coverage.Block, cfg config.Config, opts cliOptions, stdout, stderr io.Writer) int {
+func scoreAndWrite(command, root string, units []complexity.Unit, blocks []coverage.Block, changedLines map[string][]gitscope.LineRange, cfg config.Config, opts cliOptions, stdout, stderr io.Writer) int {
 	result, err := evaluateUnits(units, blocks, cfg)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
 		return 3
 	}
-	percent := 0.0
-	if command == "check" && cfg.Coverage.MinTotal != nil {
-		_, _, percent = coverage.TotalStatementCoverage(blocks)
-		total := roundCoverage(percent)
-		minimum := roundCoverage(*cfg.Coverage.MinTotal)
-		result.Summary.TotalCoverage = &total
-		result.Summary.MinTotalCoverage = &minimum
-	}
+	percent, changedTotal, changedPercent := populateCoverageSummary(command, &result, blocks, changedLines, cfg)
 	if opts.writeBaseline {
 		path := resolvedBaselinePath(root, cfg, opts)
 		if err := baseline.Write(path, result); err != nil {
@@ -348,6 +345,9 @@ func scoreAndWrite(command, root string, units []complexity.Unit, blocks []cover
 			return code
 		}
 		if gate := coverageMinimumGate(command, cfg, percent, stderr); gate != 0 {
+			return gate
+		}
+		if gate := coverageChangedGate(command, cfg, changedTotal, changedPercent, stderr); gate != 0 {
 			return gate
 		}
 		return 0
@@ -366,6 +366,9 @@ func scoreAndWrite(command, root string, units []complexity.Unit, blocks []cover
 		if gate := coverageMinimumGate(command, cfg, percent, stderr); gate != 0 {
 			return gate
 		}
+		if gate := coverageChangedGate(command, cfg, changedTotal, changedPercent, stderr); gate != 0 {
+			return gate
+		}
 	}
 	return code
 }
@@ -373,6 +376,37 @@ func scoreAndWrite(command, root string, units []complexity.Unit, blocks []cover
 func coverageMinimumGate(command string, cfg config.Config, percent float64, stderr io.Writer) int {
 	if command == "check" && cfg.Coverage.MinTotal != nil && percent < *cfg.Coverage.MinTotal {
 		_, _ = fmt.Fprintf(stderr, "total coverage %.2f%% is below minimum %.2f%%\n", percent, *cfg.Coverage.MinTotal)
+		return 1
+	}
+	return 0
+}
+
+func populateCoverageSummary(command string, result *score.Result, blocks []coverage.Block, changedLines map[string][]gitscope.LineRange, cfg config.Config) (percent float64, changedTotal int, changedPercent float64) {
+	if command == "check" && cfg.Coverage.MinTotal != nil {
+		_, _, percent = coverage.TotalStatementCoverage(blocks)
+		total := roundCoverage(percent)
+		minimum := roundCoverage(*cfg.Coverage.MinTotal)
+		result.Summary.TotalCoverage = &total
+		result.Summary.MinTotalCoverage = &minimum
+	}
+	if changedLines == nil {
+		return percent, 0, 0
+	}
+	_, changedTotal, changedPercent = coverage.ChangedLineCoverage(blocks, convertCoverageRanges(changedLines))
+	if changedTotal > 0 || cfg.Coverage.MinChanged != nil {
+		changed := roundCoverage(changedPercent)
+		result.Summary.ChangedCoverage = &changed
+	}
+	if command == "check" && cfg.Coverage.MinChanged != nil {
+		minimum := roundCoverage(*cfg.Coverage.MinChanged)
+		result.Summary.MinChangedCoverage = &minimum
+	}
+	return percent, changedTotal, changedPercent
+}
+
+func coverageChangedGate(command string, cfg config.Config, total int, percent float64, stderr io.Writer) int {
+	if command == "check" && cfg.Coverage.MinChanged != nil && total > 0 && percent < *cfg.Coverage.MinChanged {
+		_, _ = fmt.Fprintf(stderr, "changed-line coverage %.2f%% is below minimum %.2f%%\n", percent, *cfg.Coverage.MinChanged)
 		return 1
 	}
 	return 0

@@ -5,6 +5,42 @@ import (
 	"testing/fstest"
 )
 
+func TestLoadCoverageMinChangedValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"-1", "101", ".nan", ".inf", "-.inf"} {
+		t.Run("reject_"+value, func(t *testing.T) {
+			fsys := fstest.MapFS{"crap4go.yaml": &fstest.MapFile{Data: []byte(
+				"coverage:\n  min_changed: " + value + "\n",
+			)}}
+			if _, err := Load(fsys, "crap4go.yaml", FlagOverrides{}); err == nil {
+				t.Fatalf("Load() accepted coverage.min_changed %q", value)
+			}
+		})
+	}
+
+	for _, value := range []string{"", "0", "50", "100"} {
+		t.Run("accept_"+value, func(t *testing.T) {
+			yaml := "{}\n"
+			if value != "" {
+				yaml = "coverage:\n  min_changed: " + value + "\n"
+			}
+			fsys := fstest.MapFS{"crap4go.yaml": &fstest.MapFile{Data: []byte(yaml)}}
+			cfg, err := Load(fsys, "crap4go.yaml", FlagOverrides{})
+			if err != nil {
+				t.Fatalf("Load() rejected value %q: %v", value, err)
+			}
+			if value == "" {
+				if cfg.Coverage.MinChanged != nil {
+					t.Fatal("nil coverage.min_changed was not preserved")
+				}
+			} else if cfg.Coverage.MinChanged == nil {
+				t.Fatalf("coverage.min_changed = nil for %q", value)
+			}
+		})
+	}
+}
+
 func TestLoadNormalizesWhitespaceBaselineFile(t *testing.T) {
 	t.Parallel()
 	fsys := fstest.MapFS{"crap4go.yaml": &fstest.MapFile{Data: []byte("baseline:\n  file: \" \\t\\n \"\n")}}

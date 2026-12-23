@@ -18,6 +18,40 @@ type Block struct {
 	NumStmts, Count     int
 }
 
+// LineRange describes an inclusive line range.
+type LineRange struct {
+	Start int
+	End   int
+}
+
+// ChangedLineCoverage summarizes statement coverage for changed source lines.
+func ChangedLineCoverage(blocks []Block, changed map[string][]LineRange) (covered, total int, percent float64) {
+	for _, block := range blocks {
+		ranges, ok := changed[block.File]
+		if !ok {
+			continue
+		}
+		overlaps := false
+		for _, lineRange := range ranges {
+			if block.StartLine <= lineRange.End && block.EndLine >= lineRange.Start {
+				overlaps = true
+				break
+			}
+		}
+		if !overlaps {
+			continue
+		}
+		total += block.NumStmts
+		if block.Count > 0 {
+			covered += block.NumStmts
+		}
+	}
+	if total == 0 {
+		return 0, 0, 100
+	}
+	return covered, total, float64(covered) * 100 / float64(total)
+}
+
 // UnitRange describes an analyzed source unit for coverage attribution.
 type UnitRange struct {
 	ID        string

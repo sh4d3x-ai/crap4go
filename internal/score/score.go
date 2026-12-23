@@ -83,6 +83,8 @@ type Summary struct {
 	MaxCRAP             float64
 	TotalCoverage       *float64
 	MinTotalCoverage    *float64
+	ChangedCoverage     *float64
+	MinChangedCoverage  *float64
 }
 
 // Result contains the ordered entries and aggregate summary.

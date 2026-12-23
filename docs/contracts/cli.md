@@ -78,6 +78,7 @@ coverage:
   required: true
   missing: zero # zero | skip
   min_total: 80 # optional; number in [0, 100]
+  min_changed: 90 # optional; number in [0, 100]
 tests:
   no_assertions:
     enabled: false
@@ -105,6 +106,18 @@ With `coverage.required: false` and a missing profile, total coverage is 0%;
 `check` exits `1` when `coverage.min_total` is set above 0. The comparison uses
 the unrounded percentage, while diagnostic and summary percentages are rounded
 to two decimals.
+
+`coverage.min_changed` is optional and unset by default. It applies only to
+`crap4go check` runs with `--diff` or `--diff-base`. It compares statement
+coverage of blocks overlapping changed lines. A changed statement total of zero
+passes and reports `100.00%`; otherwise a percentage below the configured
+minimum exits `1` and prints
+`changed-line coverage 80.00% is below minimum 90.00%` to stderr.
+Without `--diff`/`--diff-base`, `coverage.min_changed` is a no-op. A missing
+required coverage profile still exits `3` before coverage gates are evaluated.
+Deletion-only hunks have no changed new-file lines and are omitted from changed-line
+coverage. The gate compares the unrounded changed-line percentage; diagnostics and
+summary percentages are rounded to two decimals.
 
 `tests.no_assertions.enabled` defaults to `false`. When enabled in `crap4go check`,
 top-level `Test*` functions in `*_test.go` files are inspected for a failure path.
@@ -157,6 +170,9 @@ fail the gate. Baselined violations do not count as active violations.
 - Summary line: `N functions, M violations[, W warnings], max CRAP X (threshold T)`.
 - When `coverage.min_total` is configured, append
   `total coverage: X% (minimum Y%)` after the CRAP summary line.
+- Under `--diff` or `--diff-base`, when changed-line coverage is reported, print
+  `changed-line coverage: X%` after the CRAP summary line and append
+  `(minimum Y%)` when `coverage.min_changed` is configured for `check`.
 - ANSI color only when `stdout` is a TTY and `NO_COLOR` is unset.
 - With `coverage.missing: skip`, print each omitted unit after the summary line as `uncovered-unknown: <id> · <file>:<line>`.
 
@@ -173,7 +189,9 @@ When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array 
     "violations": 0,
     "warnings": 1,
     "baselined_violations": 2,
-    "max_crap": 17.1
+    "max_crap": 17.1,
+    "changed_coverage": 80,
+    "min_changed_coverage": 90
   },
   "entries": [
     {
@@ -237,7 +255,9 @@ The JSON document validates against JSON Schema draft 2020-12:
         "baselined_violations": { "type": "integer", "minimum": 0 },
         "max_crap": { "type": "number", "minimum": 0 },
         "total_coverage": { "type": "number", "minimum": 0, "maximum": 100 },
-        "min_total_coverage": { "type": "number", "minimum": 0, "maximum": 100 }
+        "min_total_coverage": { "type": "number", "minimum": 0, "maximum": 100 },
+        "changed_coverage": { "type": "number", "minimum": 0, "maximum": 100 },
+        "min_changed_coverage": { "type": "number", "minimum": 0, "maximum": 100 }
       }
     },
     "entries": {

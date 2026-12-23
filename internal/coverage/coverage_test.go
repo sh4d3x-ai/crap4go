@@ -2,11 +2,108 @@ package coverage
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestChangedLineCoverage(t *testing.T) {
+	t.Parallel()
+
+	blocks := []Block{
+		{File: "a.go", StartLine: 10, EndLine: 12, NumStmts: 4, Count: 1},
+		{File: "a.go", StartLine: 13, EndLine: 15, NumStmts: 6, Count: 0},
+		{File: "b.go", StartLine: 10, EndLine: 20, NumStmts: 100, Count: 1},
+	}
+
+	tests := []struct {
+		name        string
+		changed     map[string][]LineRange
+		wantCovered int
+		wantTotal   int
+		wantPercent float64
+	}{
+		{
+			name:        "overlap inclusion",
+			changed:     map[string][]LineRange{"a.go": {{Start: 11, End: 14}}},
+			wantCovered: 4,
+			wantTotal:   10,
+			wantPercent: 40,
+		},
+		{
+			name:        "partial overlap",
+			changed:     map[string][]LineRange{"a.go": {{Start: 12, End: 13}}},
+			wantCovered: 4,
+			wantTotal:   10,
+			wantPercent: 40,
+		},
+		{
+			name:        "exclusion of other lines",
+			changed:     map[string][]LineRange{"a.go": {{Start: 20, End: 21}}},
+			wantCovered: 0,
+			wantTotal:   0,
+			wantPercent: 100,
+		},
+		{
+			name:        "other files ignored",
+			changed:     map[string][]LineRange{"c.go": {{Start: 10, End: 20}}},
+			wantCovered: 0,
+			wantTotal:   0,
+			wantPercent: 100,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			covered, total, percent := ChangedLineCoverage(blocks, tt.changed)
+			if covered != tt.wantCovered || total != tt.wantTotal || percent != tt.wantPercent {
+				t.Fatalf("ChangedLineCoverage() = (%d, %d, %v), want (%d, %d, %v)",
+					covered, total, percent, tt.wantCovered, tt.wantTotal, tt.wantPercent)
+			}
+		})
+	}
+}
+
+func TestChangedLineCoverageUntrackedFileRangeCountsEveryBlock(t *testing.T) {
+	t.Parallel()
+
+	blocks := []Block{
+		{File: "untracked.go", StartLine: 1, EndLine: 3, NumStmts: 2, Count: 1},
+		{File: "untracked.go", StartLine: 20, EndLine: 25, NumStmts: 4, Count: 0},
+		{File: "tracked.go", StartLine: 1, EndLine: 100, NumStmts: 7, Count: 1},
+	}
+
+	covered, total, percent := ChangedLineCoverage(blocks, map[string][]LineRange{
+		"untracked.go": {{Start: 1, End: math.MaxInt}},
+	})
+	if covered != 2 || total != 6 || percent != float64(2)*100/float64(6) {
+		t.Fatalf("ChangedLineCoverage() = (%d, %d, %v), want (2, 6, %v)",
+			covered, total, percent, float64(2)*100/float64(6))
+	}
+}
+
+func TestChangedLineCoverageCountsOverlappingRangesOncePerBlock(t *testing.T) {
+	t.Parallel()
+
+	blocks := []Block{
+		{File: "a.go", StartLine: 10, EndLine: 12, NumStmts: 4, Count: 1},
+		{File: "a.go", StartLine: 13, EndLine: 15, NumStmts: 6, Count: 0},
+	}
+	changed := map[string][]LineRange{
+		"a.go": {
+			{Start: 11, End: 13},
+			{Start: 12, End: 14},
+		},
+	}
+
+	covered, total, percent := ChangedLineCoverage(blocks, changed)
+	if covered != 4 || total != 10 || percent != 40 {
+		t.Fatalf("ChangedLineCoverage() = (%d, %d, %v), want (4, 10, 40)",
+			covered, total, percent)
+	}
+}
 
 func TestParseProfile(t *testing.T) {
 	t.Parallel()
