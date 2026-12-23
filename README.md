@@ -23,13 +23,13 @@ not check test quality.
 ### From a release binary (recommended)
 
 Releases include archives for Linux, macOS and Windows (amd64 and arm64). The
-commands below install [v0.1.0](https://github.com/sh4d3x-ai/crap4go/releases/tag/v0.1.0)
+commands below install [v0.2.0](https://github.com/sh4d3x-ai/crap4go/releases/tag/v0.2.0)
 and verify its checksum.
 
 #### Linux and macOS
 
 ```sh
-VERSION=0.1.0
+VERSION=0.2.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 FILE="crap4go_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -54,7 +54,7 @@ export PATH="$HOME/.local/bin:$PATH"
 #### Windows (PowerShell)
 
 ```powershell
-$Version = "0.1.0"
+$Version = "0.2.0"
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 $File = "crap4go_${Version}_windows_${Arch}.zip"
 $Base = "https://github.com/sh4d3x-ai/crap4go/releases/download/v$Version"
@@ -79,7 +79,7 @@ Open a new terminal afterwards.
 #### Check the installation
 
 ```sh
-crap4go version   # prints: crap4go 0.1.0
+crap4go version   # prints: crap4go 0.2.0
 ```
 
 ### From source with Go
@@ -87,7 +87,7 @@ crap4go version   # prints: crap4go 0.1.0
 This needs Go 1.27.5; the default `GOTOOLCHAIN=auto` downloads it:
 
 ```sh
-go install github.com/sh4d3x-ai/crap4go/cmd/crap4go@v0.1.0
+go install github.com/sh4d3x-ai/crap4go/cmd/crap4go@v0.2.0
 ```
 
 `go install` puts the binary in `$(go env GOPATH)/bin`, which must be on `PATH`.
