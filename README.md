@@ -20,28 +20,80 @@ not check test quality.
 
 ## Installation
 
-The repository is private, so both methods need read access to it. The examples
-use the [GitHub CLI](https://cli.github.com/) for credentials.
+### From a release binary (recommended)
 
-With Go (the module needs Go 1.27.5; the default `GOTOOLCHAIN=auto` downloads it):
+Releases include archives for Linux, macOS and Windows (amd64 and arm64). The
+commands below install [v0.1.0](https://github.com/sh4d3x-ai/crap4go/releases/tag/v0.1.0)
+and verify its checksum.
+
+#### Linux and macOS
 
 ```sh
-gh auth setup-git
-GOPRIVATE=github.com/sh4d3x-ai/crap4go go install github.com/sh4d3x-ai/crap4go/cmd/crap4go@v0.1.0
+VERSION=0.1.0
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+FILE="crap4go_${VERSION}_${OS}_${ARCH}.tar.gz"
+BASE="https://github.com/sh4d3x-ai/crap4go/releases/download/v${VERSION}"
+verify() { if [ "$OS" = darwin ]; then shasum -a 256 -c -; else sha256sum -c -; fi; }
+
+curl -fsSLO "$BASE/$FILE" &&
+  curl -fsSLO "$BASE/checksums.txt" &&
+  grep " $FILE\$" checksums.txt | verify &&
+  tar -xzf "$FILE" crap4go &&
+  mkdir -p "$HOME/.local/bin" &&
+  mv crap4go "$HOME/.local/bin/"
+```
+
+If `~/.local/bin` is not on your `PATH`, add this line to your shell profile
+(for example `~/.zshrc` or `~/.bashrc`) and open a new terminal:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+#### Windows (PowerShell)
+
+```powershell
+$Version = "0.1.0"
+$Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+$File = "crap4go_${Version}_windows_${Arch}.zip"
+$Base = "https://github.com/sh4d3x-ai/crap4go/releases/download/v$Version"
+Invoke-WebRequest "$Base/$File" -OutFile $File
+Invoke-WebRequest "$Base/checksums.txt" -OutFile checksums.txt
+
+$Line = Select-String -Path checksums.txt -Pattern " $([regex]::Escape($File))$"
+if ((Get-FileHash $File -Algorithm SHA256).Hash -ne ($Line.Line -split "\s+")[0]) {
+  throw "checksum mismatch"
+}
+
+$Dir = "$env:LOCALAPPDATA\Programs\crap4go"
+Expand-Archive $File -DestinationPath $Dir -Force
+$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if (($UserPath -split ";") -notcontains $Dir) {
+  [Environment]::SetEnvironmentVariable("Path", "$UserPath;$Dir", "User")
+}
+```
+
+Open a new terminal afterwards.
+
+#### Check the installation
+
+```sh
+crap4go version   # prints: crap4go 0.1.0
+```
+
+### From source with Go
+
+This needs Go 1.27.5; the default `GOTOOLCHAIN=auto` downloads it:
+
+```sh
+go install github.com/sh4d3x-ai/crap4go/cmd/crap4go@v0.1.0
 ```
 
 `go install` puts the binary in `$(go env GOPATH)/bin`, which must be on `PATH`.
 A binary built this way reports its version as `dev`.
 
-Or download a release archive (Linux, macOS, Windows; amd64 and arm64):
-
-```sh
-gh release download v0.1.0 -R sh4d3x-ai/crap4go -p 'crap4go_*_darwin_arm64.tar.gz' -p checksums.txt
-shasum -a 256 --check --ignore-missing checksums.txt
-tar -xzf crap4go_*_darwin_arm64.tar.gz crap4go
-```
-
-Go must be installed to use `--run-tests`.
+Go must be installed to use `--run-tests`, whichever method you choose.
 
 ## Quick start
 
@@ -142,9 +194,24 @@ The full behaviour is specified in [docs/contracts/cli.md](docs/contracts/cli.md
 
 ## Development
 
+`make check` runs formatting, lint, vulnerability, test, self-check, contract
+and build steps. It needs:
+
+- Go 1.27.5 or newer;
+- `make`, `git` and a C compiler (for `go test -race`);
+- a POSIX shell with `find` and `xargs` (on Windows, use Git Bash);
+- [golangci-lint](https://golangci-lint.run/) and
+  [govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck):
+
 ```sh
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+export PATH="$(go env GOPATH)/bin:$PATH"
 make check
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Report
+security problems as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

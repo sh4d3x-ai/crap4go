@@ -6,6 +6,31 @@ complex and poorly tested. Use two layers:
 1. an instruction, so the agent runs the gate itself and fixes violations;
 2. a git hook and a CI step, which do not depend on the agent following it.
 
+## Let an agent set it up
+
+To have a coding agent do the steps below, paste this prompt into it from your
+project's directory:
+
+```text
+Set up crap4go as a quality gate in this Go project.
+First read these two documents and follow them:
+https://raw.githubusercontent.com/sh4d3x-ai/crap4go/main/README.md
+https://raw.githubusercontent.com/sh4d3x-ai/crap4go/main/docs/agent-integration.md
+
+1. If `crap4go version` fails, install the release binary for this machine and
+   verify its checksum.
+2. Run `crap4go init` in the module root. Keep an existing crap4go.yaml.
+3. Add the "Quality gate" section to this project's agent rules file, using this
+   repository's base branch.
+4. Add the git hook and the GitHub Actions workflow from the guide. Enable the
+   hook in this clone with `git config core.hooksPath .githooks`, unless the
+   project already manages its hooks another way.
+5. Run the gate and report the result.
+
+Show me the changes before committing. Do not raise the threshold or exclude
+files to make the gate pass.
+```
+
 ## 1. Set up the project
 
 Install crap4go where the agent runs commands
@@ -67,31 +92,31 @@ Create `.githooks/pre-push`:
 exec crap4go check --run-tests --diff-base origin/main
 ```
 
-Enable it once per clone:
+Commit it so that everyone gets it (on Windows, replace the first two commands
+with `git add --chmod=+x .githooks/pre-push`):
 
 ```sh
 chmod +x .githooks/pre-push
+git add .githooks/pre-push
+git commit -m "chore: add crap4go pre-push hook"
+```
+
+Then enable it once per clone:
+
+```sh
 git config core.hooksPath .githooks
 ```
+
+Git then ignores hooks in `.git/hooks`. If you already use hooks there or a hook
+manager, add the command to your existing `pre-push` hook instead.
 
 The hook checks the working tree, so uncommitted files are included. It can be
 skipped with `git push --no-verify`, so keep the CI step as well.
 
 ### GitHub Actions
 
-`CRAP4GO_TOKEN` is a token with read access to the crap4go repository. A
-fine-grained token limited to that repository with read-only "Contents" is
-enough.
-
-GitHub does not pass Actions secrets to pull requests from Dependabot or from
-forks, so the install step fails there. For Dependabot, store the token as a
-Dependabot secret too:
-
-```sh
-gh secret set CRAP4GO_TOKEN --app dependabot
-```
-
-Pull requests from forks cannot use this job while crap4go is private.
+Create `.github/workflows/crap4go.yml`. The job installs the release binary and
+needs no secrets, so it also runs on pull requests from forks and Dependabot.
 
 ```yaml
 name: crap4go
@@ -112,16 +137,17 @@ jobs:
           go-version-file: go.mod
       - name: Install crap4go
         env:
-          GOPRIVATE: github.com/sh4d3x-ai/crap4go
-          GOTOOLCHAIN: auto
-          # Git reads this setting from the environment, so the token is not
-          # saved on disk and later steps, which run your tests, do not get it.
-          GIT_CONFIG_COUNT: 1
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.CRAP4GO_TOKEN }}@github.com/sh4d3x-ai/crap4go.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/sh4d3x-ai/crap4go
+          VERSION: 0.1.0
         run: |
-          go install github.com/sh4d3x-ai/crap4go/cmd/crap4go@v0.1.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          base="https://github.com/sh4d3x-ai/crap4go/releases/download/v$VERSION"
+          file="crap4go_${VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/checksums.txt"
+          grep " $file\$" checksums.txt | sha256sum -c -
+          mkdir -p crap4go-bin
+          tar -xzf "$file" -C crap4go-bin crap4go
+          echo "$RUNNER_TEMP/crap4go-bin" >> "$GITHUB_PATH"
       - name: Protect the gate config
         env:
           BASE_REF: ${{ github.base_ref }}
