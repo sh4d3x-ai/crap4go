@@ -52,6 +52,14 @@ linters:
             - "github.com/sh4d3x-ai/crap4go/internal/coverage"
             - "github.com/sh4d3x-ai/crap4go/internal/score"
             - "github.com/sh4d3x-ai/crap4go/internal/report"
+            - "github.com/sh4d3x-ai/crap4go/internal/baseline"
+        baseline:
+          list-mode: strict
+          files:
+            - "**/internal/baseline/**"
+          allow:
+            - "$gostd"
+            - "github.com/sh4d3x-ai/crap4go/internal/score"
         score:
           list-mode: strict
           files:
@@ -98,7 +106,7 @@ linters:
         linters:
           - gosec
       # Narrowly exclude variable file reads in CLI and config-loader paths.
-      - path: 'internal[/\\](cli|config)[/\\]'
+      - path: 'internal[/\\](cli|config|baseline)[/\\]'
         text: 'G304'
         linters:
           - gosec

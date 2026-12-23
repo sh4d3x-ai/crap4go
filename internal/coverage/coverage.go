@@ -36,6 +36,22 @@ type StatementStats struct {
 	Cov     float64
 }
 
+// TotalStatementCoverage summarizes statement coverage across ParseProfile's
+// merged, module-relative blocks. It therefore omits non-module files and
+// merges duplicate blocks, unlike cmd/checkcoverage which sums raw profile lines.
+func TotalStatementCoverage(blocks []Block) (covered, total int, percent float64) {
+	for _, block := range blocks {
+		total += block.NumStmts
+		if block.Count > 0 {
+			covered += block.NumStmts
+		}
+	}
+	if total == 0 {
+		return covered, total, 0
+	}
+	return covered, total, float64(covered) * 100 / float64(total)
+}
+
 type blockKey struct {
 	file      string
 	startLine int

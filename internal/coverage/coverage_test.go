@@ -263,6 +263,34 @@ func TestParseProfileNilReader(t *testing.T) {
 	}
 }
 
+func TestTotalStatementCoverage(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		blocks      []Block
+		wantCovered int
+		wantTotal   int
+		wantPercent float64
+	}{
+		{name: "multiple blocks", blocks: []Block{
+			{NumStmts: 8, Count: 1},
+			{NumStmts: 2, Count: 0},
+		}, wantCovered: 8, wantTotal: 10, wantPercent: 80},
+		{name: "empty", blocks: nil, wantCovered: 0, wantTotal: 0, wantPercent: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			covered, total, percent := TotalStatementCoverage(tt.blocks)
+			if covered != tt.wantCovered || total != tt.wantTotal || percent != tt.wantPercent {
+				t.Fatalf("TotalStatementCoverage() = %d, %d, %v; want %d, %d, %v",
+					covered, total, percent, tt.wantCovered, tt.wantTotal, tt.wantPercent)
+			}
+		})
+	}
+}
+
 func TestCoverageFixtureHandVerified(t *testing.T) {
 	t.Parallel()
 

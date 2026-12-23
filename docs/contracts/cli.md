@@ -22,10 +22,15 @@ Canonical user-facing contract (`AGENTS.md` P2). Golden tests in `internal/contr
 | `--changed` | `bool` | `false` | Scope to git working tree changes (staged + unstaged + untracked `.go`). |
 | `--diff` | `bool` | `false` | Scope to functions with lines changed since `HEAD`. |
 | `--diff-base` | `string` | `""` | Scope to functions with lines changed since `<ref>`. |
-| `--format` | `string` | `console` | Output format: `console` or `json`. |
+| `--format` | `string` | `console` | Output format: `console`, `json`, or `github`. |
 | `--top` | `int` | `0` | Console only: limit non-violating tail (`0` = all violations + top 10). |
+| `--baseline` | `string` | `""` | Apply a baseline file, matched by unit ID. A missing explicit file exits `2`. |
+| `--write-baseline` | `bool` | `false` | Write violations from the current run to the resolved baseline path. Exit `1` if a `check` coverage gate fails, otherwise exit `0` after successful analysis. |
 
 Precedence: `flag -> config -> default`. Unknown flags or unknown config keys exit `2`.
+Flags may appear before or after positional `[patterns...]`; `--` ends flag parsing,
+and arguments after `--` are always treated as positional patterns. A positional
+pattern starting with `-` after `--` exits `2` with `pattern must not start with '-'`.
 Positional `[patterns...]` replace config `sources` for both source analysis and
 `--run-tests`; if omitted, config `sources` are used. `**` matches zero or more
 path segments in `exclude` and `sources`/positional patterns (for example,
@@ -62,18 +67,96 @@ exclude:
 crap:
   enabled: true
   threshold: 30
+  severity: error
+  overrides:
+    - path: "internal/**"
+      threshold: 50
+      severity: warning
 coverage:
   profile: coverage.out
   run_tests: false
   required: true
   missing: zero # zero | skip
+  min_total: 80 # optional; number in [0, 100]
+tests:
+  no_assertions:
+    enabled: false
+    severity: warning # warning | error
+    exclude: [] # optional per-gate glob patterns
+baseline:
+  file: "" # optional; default "" means .crap4go-baseline.json for --write-baseline
 ```
+
+`crap.severity` is `error` or `warning` and defaults to `error`.
+`crap.overrides` is an ordered list of `{path, threshold, severity}` entries.
+The first entry whose `path` matches a unit sets that unit's threshold and severity;
+otherwise `crap.threshold` and `crap.severity` apply. `--threshold` changes only the
+fallback threshold and does not replace explicit overrides. Override thresholds
+and `crap.threshold` must be finite and >= 0. Paths must be non-empty valid globs.
+An override without `severity` is forced to `error` even if `crap.severity` is `warning`.
+
+`coverage.min_total` is optional and unset by default. In `crap4go check`,
+when it is configured and total statement coverage is below the minimum,
+the command exits `1` and prints both percentages to stderr:
+`total coverage 80.00% is below minimum 90.00%`.
+It does not affect `crap4go analyze`. A missing required coverage profile
+still exits `3` before the minimum-coverage gate is evaluated.
+With `coverage.required: false` and a missing profile, total coverage is 0%;
+`check` exits `1` when `coverage.min_total` is set above 0. The comparison uses
+the unrounded percentage, while diagnostic and summary percentages are rounded
+to two decimals.
+
+`tests.no_assertions.enabled` defaults to `false`. When enabled in `crap4go check`,
+top-level `Test*` functions in `*_test.go` files are inspected for a failure path.
+Finding diagnostics are emitted to stderr as deterministic
+`warning: test <name> has no assertion (<file>:<line>)` or
+`error: test <name> has no assertion (<file>:<line>)` messages. Findings do not
+change stdout or `--format json` output. Severity defaults to `warning`;
+`error` severity exits `1` when findings exist and no existing CRAP or coverage
+gate has already failed. `tests.no_assertions.exclude` contains optional glob
+patterns for files to skip. `TestMain` and `Fuzz*` targets are exempt.
+Top-level `exclude` patterns are also applied to this gate, except the default
+`**/*_test.go` exclusion is bypassed so test files can be inspected.
+A parse failure in any selected test file exits `3` unless an earlier gate has
+already failed; in that case, the earlier exit code wins (exit `1` for a CRAP or
+coverage violation, or exit `2` for a baseline error). This precedence applies
+even when `tests.no_assertions.severity` is `warning`.
+For this gate, a failure path is:
+- a direct `panic` call;
+- a call to `Error`, `Errorf`, `Fatal`, `Fatalf`, `Fail`, or `FailNow` on a `*testing.T` test receiver or subtest receiver;
+- a call to an exact assertion package (`assert`, `require`, `qt`, or Gomega) on an imported package identifier;
+- a helper call that receives a test `*testing.T` value;
+- a `cmp.Diff` call only when its result is passed directly to a failure-capable call or otherwise reaches a failure call through a used result variable.
+Bare `cmp.Diff` results, `_ = cmp.Diff(...)`, and `cmp.Diff(...)` comparisons with empty or unrelated bodies do not count.
+Address-of test receiver arguments (for example, `helper(&t)`) receive the tracked `*testing.T` value.
+
+Known limitations: dot-imported Gomega `Expect`, `Eventually`, and `Consistently` calls are not detected;
+block-scoped shadowing is applied to the whole block rather than from the declaration onward;
+helpers that do not receive a test `*testing.T` value are not inspected;
+assertion-package matching uses the last segment of the import path.
+
+`baseline.file` is optional and defaults to `""`. `--baseline` overrides
+`baseline.file`. `--write-baseline` writes the baseline to `--baseline` when
+explicit, otherwise `baseline.file`, otherwise `.crap4go-baseline.json`.
+A configured `baseline.file` that is missing exits `2`; an explicit missing
+`--baseline` file also exits `2`. The default empty `baseline.file` enables no
+baseline for normal runs and resolves to `.crap4go-baseline.json` for writes.
+The baseline is deterministic JSON with `schema: 1`, entries sorted by `file`
+then `id`, and fields `id`, `file`, `crap`, `complexity`, and `coverage`.
+Baseline writes are atomic, mode `0600`, and refuse symlinks (exit `2`).
+Matching uses `Unit.ID`; a violation is baselined when
+`round2(current.CRAP) <= round2(baseline.CRAP)`. New or worsened violations
+fail the gate. Baselined violations do not count as active violations.
 
 ## 4. Output Formats
 
 ### Console (`--format console`)
 - Table columns: `CRAP · comp · cov% · function · file:line` (violations first).
-- Summary line: `N functions, M violations, max CRAP X (threshold T)`.
+- Table warning violations are prefixed with `[warn]`.
+- Baselined entries render in the non-violating tail with `[baselined]`.
+- Summary line: `N functions, M violations[, W warnings], max CRAP X (threshold T)`.
+- When `coverage.min_total` is configured, append
+  `total coverage: X% (minimum Y%)` after the CRAP summary line.
 - ANSI color only when `stdout` is a TTY and `NO_COLOR` is unset.
 - With `coverage.missing: skip`, print each omitted unit after the summary line as `uncovered-unknown: <id> · <file>:<line>`.
 
@@ -88,6 +171,8 @@ When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array 
   "summary": {
     "functions": 1,
     "violations": 0,
+    "warnings": 1,
+    "baselined_violations": 2,
     "max_crap": 17.1
   },
   "entries": [
@@ -98,7 +183,10 @@ When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array 
       "complexity": 7,
       "coverage": 0.42,
       "crap": 17.1,
-      "violation": false
+      "violation": true,
+      "baselined": true,
+      "threshold": 30,
+      "severity": "warning"
     }
   ],
   "uncovered_unknown": [
@@ -112,6 +200,17 @@ When `coverage.missing: skip`, the optional top-level `uncovered_unknown` array 
 ```
 
 Sort order: `crap` descending, `file` ascending, `line` ascending, `id` ascending.
+
+### GitHub Actions (`--format github`)
+Emit one workflow command per violation and omit non-violating entries. Violations are sorted by `crap` descending, `file`, `line`, and `id`.
+Warning-severity violations emit `::warning` annotations; error-severity violations emit `::error` annotations.
+
+```text
+::error file=<escapedFile>,line=<line>,title=CRAP violation::<escapedID> CRAP <crap> exceeds threshold <threshold> (complexity=<comp>, coverage=<cov>%)
+::warning file=<escapedFile>,line=<line>,title=CRAP warning::<escapedID> CRAP <crap> exceeds threshold <threshold> (complexity=<comp>, coverage=<cov>%)
+```
+
+Property values escape `%`, `\r`, `\n`, `:`, and `,`. Message text escapes `%`, `\r`, and `\n`. Default console and JSON output and JSON Schema v1 are unchanged.
 
 ### JSON Schema v1
 
@@ -134,7 +233,11 @@ The JSON document validates against JSON Schema draft 2020-12:
       "properties": {
         "functions": { "type": "integer", "minimum": 0 },
         "violations": { "type": "integer", "minimum": 0 },
-        "max_crap": { "type": "number", "minimum": 0 }
+        "warnings": { "type": "integer", "minimum": 0 },
+        "baselined_violations": { "type": "integer", "minimum": 0 },
+        "max_crap": { "type": "number", "minimum": 0 },
+        "total_coverage": { "type": "number", "minimum": 0, "maximum": 100 },
+        "min_total_coverage": { "type": "number", "minimum": 0, "maximum": 100 }
       }
     },
     "entries": {
@@ -150,7 +253,10 @@ The JSON document validates against JSON Schema draft 2020-12:
           "complexity": { "type": "integer", "minimum": 1 },
           "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
           "crap": { "type": "number", "minimum": 0 },
-          "violation": { "type": "boolean" }
+          "violation": { "type": "boolean" },
+          "baselined": { "type": "boolean" },
+          "threshold": { "type": "number", "minimum": 0 },
+          "severity": { "enum": ["error", "warning"] }
         }
       }
     },
@@ -176,6 +282,6 @@ The JSON document validates against JSON Schema draft 2020-12:
 | Code | Meaning |
 | :--- | :--- |
 | `0` | Success, no violations. |
-| `1` | Gate failed (at least one function has `CRAP > threshold`). |
+| `1` | Gate failed (CRAP violation, total coverage below minimum, or test assertions configured as `error`). Existing gate failures retain exit precedence. |
 | `2` | Usage or config error (unknown flag/key, invalid value, matching zero analyzable files, `--changed`/`--diff*` outside git repo). |
 | `3` | Analysis error (Go parse failure, required coverage profile missing, `go test` failed under `--run-tests`). |

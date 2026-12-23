@@ -25,6 +25,16 @@ const (
 	Skip = MissingSkip
 )
 
+// Severity controls whether a CRAP violation fails the gate.
+type Severity string
+
+const (
+	// SeverityError causes an exit-1 violation.
+	SeverityError Severity = "error"
+	// SeverityWarning reports a violation without failing the gate.
+	SeverityWarning Severity = "warning"
+)
+
 // UnitInput describes an analyzed function unit.
 type UnitInput struct {
 	ID         string
@@ -32,6 +42,8 @@ type UnitInput struct {
 	Line       int
 	Col        int
 	Complexity int
+	Threshold  *float64
+	Severity   Severity
 }
 
 // StatementStats contains coverage attribution for one unit.
@@ -43,13 +55,16 @@ type StatementStats struct {
 
 // Entry is a scored function.
 type Entry struct {
-	ID         string  `json:"id"`
-	File       string  `json:"file"`
-	Line       int     `json:"line"`
-	Complexity int     `json:"complexity"`
-	Coverage   float64 `json:"coverage"`
-	CRAP       float64 `json:"crap"`
-	Violation  bool    `json:"violation"`
+	ID         string   `json:"id"`
+	File       string   `json:"file"`
+	Line       int      `json:"line"`
+	Complexity int      `json:"complexity"`
+	Coverage   float64  `json:"coverage"`
+	CRAP       float64  `json:"crap"`
+	Violation  bool     `json:"violation"`
+	Baselined  bool     `json:"-"`
+	Threshold  float64  `json:"-"`
+	Severity   Severity `json:"-"`
 }
 
 // UnknownEntry identifies a unit omitted by the missing-coverage skip policy.
@@ -61,9 +76,13 @@ type UnknownEntry struct {
 
 // Summary summarizes a score result.
 type Summary struct {
-	Functions  int
-	Violations int
-	MaxCRAP    float64
+	Functions           int
+	Violations          int
+	Warnings            int
+	BaselinedViolations int
+	MaxCRAP             float64
+	TotalCoverage       *float64
+	MinTotalCoverage    *float64
 }
 
 // Result contains the ordered entries and aggregate summary.
@@ -140,10 +159,14 @@ func sortUnknownEntries(uncoveredUnknown []UnknownEntry) {
 
 func summarizeEntries(entries []Entry) Summary {
 	violations := 0
+	warnings := 0
 	maxCRAP := 0.0
 	for _, entry := range entries {
-		if entry.Violation {
+		if entry.Violation && entry.Severity != SeverityWarning {
 			violations++
+		}
+		if entry.Violation && entry.Severity == SeverityWarning {
+			warnings++
 		}
 		if entry.CRAP > maxCRAP {
 			maxCRAP = entry.CRAP
@@ -152,6 +175,7 @@ func summarizeEntries(entries []Entry) Summary {
 	return Summary{
 		Functions:  len(entries),
 		Violations: violations,
+		Warnings:   warnings,
 		MaxCRAP:    maxCRAP,
 	}
 }
@@ -173,6 +197,14 @@ func evaluateUnit(unit UnitInput, stats map[string]StatementStats, threshold flo
 		return Entry{}, nil, fmt.Errorf("evaluate %s:%d coverage: %w", unit.File, unit.Line, ErrInvalidCoverage)
 	}
 	crap := float64(unit.Complexity)*float64(unit.Complexity)*(1-coverage)*(1-coverage)*(1-coverage) + float64(unit.Complexity)
+	effectiveThreshold := threshold
+	if unit.Threshold != nil {
+		effectiveThreshold = *unit.Threshold
+	}
+	severity := unit.Severity
+	if severity == "" {
+		severity = SeverityError
+	}
 	return Entry{
 		ID:         unit.ID,
 		File:       unit.File,
@@ -180,6 +212,8 @@ func evaluateUnit(unit UnitInput, stats map[string]StatementStats, threshold flo
 		Complexity: unit.Complexity,
 		Coverage:   coverage,
 		CRAP:       crap,
-		Violation:  crap > threshold,
+		Violation:  crap > effectiveThreshold,
+		Threshold:  effectiveThreshold,
+		Severity:   severity,
 	}, nil, nil
 }

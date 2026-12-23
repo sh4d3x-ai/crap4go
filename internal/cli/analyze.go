@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/sh4d3x-ai/crap4go/internal/baseline"
 	"github.com/sh4d3x-ai/crap4go/internal/complexity"
 	"github.com/sh4d3x-ai/crap4go/internal/config"
 	"github.com/sh4d3x-ai/crap4go/internal/coverage"
@@ -33,6 +35,9 @@ func runAnalyze(command string, args []string, stdout, stderr io.Writer, gitRunn
 	opts.configPath = resolveUserPath(root, opts.configPath)
 	if opts.coverSet {
 		opts.coverprofile = resolveUserPath(root, opts.coverprofile)
+	}
+	if opts.baselineSet {
+		opts.baseline = resolveUserPath(root, opts.baseline)
 	}
 	fsys := os.DirFS(root)
 	cfg, code := loadCLIConfig(fsys, opts, stderr)
@@ -76,6 +81,9 @@ func buildOverrides(opts cliOptions) config.FlagOverrides {
 	if opts.runSet {
 		overrides.RunTests = &opts.runTests
 	}
+	if opts.baselineSet {
+		overrides.Baseline = &opts.baseline
+	}
 	return overrides
 }
 
@@ -86,12 +94,15 @@ func validateCLIOptions(opts cliOptions, fsys fs.FS, stderr io.Writer) int {
 	if code := validateTop(opts, stderr); code != 0 {
 		return code
 	}
-	return validateExplicitConfig(opts, fsys, stderr)
+	if code := validateExplicitConfig(opts, fsys, stderr); code != 0 {
+		return code
+	}
+	return validateExplicitBaseline(opts, stderr)
 }
 
 func validateFormat(opts cliOptions, stderr io.Writer) int {
-	if opts.formatSet && opts.format != "console" && opts.format != "json" {
-		_, _ = fmt.Fprintf(stderr, "invalid format %q: must be console or json\n", opts.format)
+	if opts.formatSet && opts.format != "console" && opts.format != "json" && opts.format != "github" {
+		_, _ = fmt.Fprintf(stderr, "invalid format %q: must be console, json, or github\n", opts.format)
 		return 2
 	}
 	return 0
@@ -123,6 +134,26 @@ func explicitConfigInFS(fsys fs.FS, path string) bool {
 	}
 	_, err := fs.ReadFile(fsys, path)
 	return err == nil
+}
+
+func validateExplicitBaseline(opts cliOptions, stderr io.Writer) int {
+	if !opts.baselineSet || opts.writeBaseline {
+		return 0
+	}
+	info, err := os.Lstat(opts.baseline)
+	if err == nil {
+		if info.Mode().IsRegular() {
+			return 0
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			// Explicit baseline reads are allowed through symlinks; baseline writes refuse them.
+			return 0
+		}
+		_, _ = fmt.Fprintf(stderr, "baseline error: %v\n", err)
+		return 2
+	}
+	_, _ = fmt.Fprintf(stderr, "baseline error: %v\n", err)
+	return 2
 }
 
 func prepareProfile(root string, cfg config.Config, opts cliOptions, patterns []string, testRunner TestRunner, stderr io.Writer) (string, int) {
@@ -165,7 +196,11 @@ func executeAnalysis(command, root string, fsys fs.FS, cfg config.Config, opts c
 	if code != 0 {
 		return code
 	}
-	return scoreAndWrite(command, units, blocks, cfg, opts, stdout, stderr)
+	code = scoreAndWrite(command, root, units, blocks, cfg, opts, stdout, stderr)
+	if code == 3 {
+		return code
+	}
+	return testAssertionsGate(command, fsys, cfg, patterns, code, stderr)
 }
 
 func analyzeUnits(fsys fs.FS, modulePath string, cfg config.Config, patterns []string) ([]complexity.Unit, error) {
@@ -288,17 +323,117 @@ func warnStaleProfile(root, profilePath string, units []complexity.Unit, stderr 
 	}
 }
 
-func scoreAndWrite(command string, units []complexity.Unit, blocks []coverage.Block, cfg config.Config, opts cliOptions, stdout, stderr io.Writer) int {
+func scoreAndWrite(command, root string, units []complexity.Unit, blocks []coverage.Block, cfg config.Config, opts cliOptions, stdout, stderr io.Writer) int {
 	result, err := evaluateUnits(units, blocks, cfg)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
 		return 3
 	}
-	return writeAnalysisResult(command, cfg, result, opts, stdout, stderr)
+	percent := 0.0
+	if command == "check" && cfg.Coverage.MinTotal != nil {
+		_, _, percent = coverage.TotalStatementCoverage(blocks)
+		total := roundCoverage(percent)
+		minimum := roundCoverage(*cfg.Coverage.MinTotal)
+		result.Summary.TotalCoverage = &total
+		result.Summary.MinTotalCoverage = &minimum
+	}
+	if opts.writeBaseline {
+		path := resolvedBaselinePath(root, cfg, opts)
+		if err := baseline.Write(path, result); err != nil {
+			_, _ = fmt.Fprintf(stderr, "baseline error: %v\n", err)
+			return 2
+		}
+		code := writeAnalysisResult(command, cfg, result, opts, stdout, stderr)
+		if code == 3 {
+			return code
+		}
+		if gate := coverageMinimumGate(command, cfg, percent, stderr); gate != 0 {
+			return gate
+		}
+		return 0
+	}
+	if opts.baselineSet || cfg.Baseline.File != "" {
+		path := resolvedBaselinePath(root, cfg, opts)
+		base, err := baseline.Load(os.DirFS(filepath.Dir(path)), filepath.Base(path))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "baseline error: %v\n", err)
+			return 2
+		}
+		result = baseline.Apply(result, base)
+	}
+	code := writeAnalysisResult(command, cfg, result, opts, stdout, stderr)
+	if code != 3 {
+		if gate := coverageMinimumGate(command, cfg, percent, stderr); gate != 0 {
+			return gate
+		}
+	}
+	return code
+}
+
+func coverageMinimumGate(command string, cfg config.Config, percent float64, stderr io.Writer) int {
+	if command == "check" && cfg.Coverage.MinTotal != nil && percent < *cfg.Coverage.MinTotal {
+		_, _ = fmt.Fprintf(stderr, "total coverage %.2f%% is below minimum %.2f%%\n", percent, *cfg.Coverage.MinTotal)
+		return 1
+	}
+	return 0
+}
+
+func testAssertionsGate(command string, fsys fs.FS, cfg config.Config, patterns []string, existingCode int, stderr io.Writer) int {
+	if command != "check" || !cfg.Tests.NoAssertions.Enabled {
+		return existingCode
+	}
+	excludes := make([]string, 0, len(cfg.Exclude)+len(cfg.Tests.NoAssertions.Exclude))
+	for _, exclude := range cfg.Exclude {
+		if strings.TrimSpace(exclude) != "**/*_test.go" {
+			excludes = append(excludes, exclude)
+		}
+	}
+	excludes = append(excludes, cfg.Tests.NoAssertions.Exclude...)
+	findings, err := complexity.AnalyzeTestAssertions(fsys, complexity.Options{
+		Sources:  cfg.Sources,
+		Patterns: patterns,
+		Exclude:  excludes,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "analysis error: %v\n", err)
+		if existingCode == 0 {
+			return 3
+		}
+		return existingCode
+	}
+	severity := cfg.Tests.NoAssertions.Severity
+	if severity == "" {
+		severity = "warning"
+	}
+	for _, finding := range findings {
+		_, _ = fmt.Fprintf(stderr, "%s: test %s has no assertion (%s:%d)\n", severity, finding.Name, finding.File, finding.Line)
+	}
+	if len(findings) > 0 && severity == "error" && existingCode == 0 {
+		return 1
+	}
+	return existingCode
+}
+
+func roundCoverage(value float64) float64 {
+	rounded := math.Round(value*100) / 100
+	if rounded == 0 {
+		return 0
+	}
+	return rounded
+}
+
+func resolvedBaselinePath(root string, cfg config.Config, opts cliOptions) string {
+	if opts.baselineSet {
+		return resolveUserPath(root, opts.baseline)
+	}
+	if strings.TrimSpace(cfg.Baseline.File) != "" {
+		return resolveUserPath(root, cfg.Baseline.File)
+	}
+	return filepath.Join(root, ".crap4go-baseline.json")
 }
 
 func evaluateUnits(units []complexity.Unit, blocks []coverage.Block, cfg config.Config) (score.Result, error) {
-	unitRanges, unitInputs := scoreInputs(units)
+	unitRanges, unitInputs := scoreInputs(units, cfg)
 	stats := coverage.Attribute(unitRanges, blocks)
 	missingPolicy := score.MissingZero
 	if cfg.Coverage.Missing == config.MissingSkip {
@@ -309,8 +444,13 @@ func evaluateUnits(units []complexity.Unit, blocks []coverage.Block, cfg config.
 
 func writeAnalysisResult(command string, cfg config.Config, result score.Result, opts cliOptions, stdout, stderr io.Writer) int {
 	format := report.FormatConsole
-	if opts.formatSet && opts.format == "json" {
-		format = report.FormatJSON
+	if opts.formatSet {
+		switch opts.format {
+		case "json":
+			format = report.FormatJSON
+		case "github":
+			format = report.FormatGitHub
+		}
 	}
 	if err := report.Write(stdout, result, report.WriteOptions{Format: format, Top: opts.top}); err != nil {
 		_, _ = fmt.Fprintf(stderr, "report error: %v\n", err)
@@ -325,7 +465,7 @@ func writeAnalysisResult(command string, cfg config.Config, result score.Result,
 	return 0
 }
 
-func scoreInputs(units []complexity.Unit) ([]coverage.UnitRange, []score.UnitInput) {
+func scoreInputs(units []complexity.Unit, cfg config.Config) ([]coverage.UnitRange, []score.UnitInput) {
 	unitRanges := make([]coverage.UnitRange, 0, len(units))
 	unitInputs := make([]score.UnitInput, 0, len(units))
 	for _, unit := range units {
@@ -333,9 +473,28 @@ func scoreInputs(units []complexity.Unit) ([]coverage.UnitRange, []score.UnitInp
 			ID: unit.ID, File: unit.File, Line: unit.Line, StartLine: unit.Line,
 			StartCol: unit.Col, EndLine: unit.EndLine, EndCol: unit.EndCol,
 		})
+		threshold, severity := resolveUnitSeverity(unit.File, cfg)
 		unitInputs = append(unitInputs, score.UnitInput{
 			ID: unit.ID, File: unit.File, Line: unit.Line, Col: unit.Col, Complexity: unit.Complexity,
+			Threshold: threshold, Severity: severity,
 		})
 	}
 	return unitRanges, unitInputs
+}
+
+func resolveUnitSeverity(file string, cfg config.Config) (*float64, score.Severity) {
+	severity := score.Severity(cfg.Crap.Severity)
+	if severity == "" {
+		severity = score.SeverityError
+	}
+	for _, override := range cfg.Crap.Overrides {
+		if complexity.MatchPattern(file, override.Path) {
+			threshold := override.Threshold
+			if override.Severity != "" {
+				severity = score.Severity(override.Severity)
+			}
+			return threshold, severity
+		}
+	}
+	return nil, severity
 }
