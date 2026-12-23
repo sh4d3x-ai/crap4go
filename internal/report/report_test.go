@@ -57,6 +57,67 @@ func TestWriteJSON(t *testing.T) {
 	}
 }
 
+func TestWriteBaselinedFields(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		Summary:   score.Summary{Functions: 1, Violations: 0, BaselinedViolations: 1, MaxCRAP: 12.345},
+		Entries: []score.Entry{{
+			ID: "pkg.F", File: "p/a.go", Line: 20, Complexity: 3,
+			Coverage: 0.5, CRAP: 12.345, Violation: true, Baselined: true,
+		}},
+	}
+
+	var jsonOutput bytes.Buffer
+	if err := Write(&jsonOutput, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write(JSON) error = %v", err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(jsonOutput.Bytes(), &document); err != nil {
+		t.Fatalf("invalid baselined JSON: %v", err)
+	}
+	summary := document["summary"].(map[string]any)
+	if summary["violations"] != float64(0) || summary["baselined_violations"] != float64(1) {
+		t.Fatalf("baselined summary = %#v", summary)
+	}
+	entry := document["entries"].([]any)[0].(map[string]any)
+	if entry["baselined"] != true {
+		t.Fatalf("baselined entry = %#v", entry)
+	}
+
+	var consoleOutput bytes.Buffer
+	if err := Write(&consoleOutput, res, WriteOptions{Format: FormatConsole, NoColor: true}); err != nil {
+		t.Fatalf("Write(console) error = %v", err)
+	}
+	if !strings.Contains(consoleOutput.String(), "[baselined]") {
+		t.Fatalf("console missing [baselined]:\n%s", consoleOutput.String())
+	}
+	if strings.Contains(consoleOutput.String(), "1 violations") {
+		t.Fatalf("console counted baselined entry as active violation:\n%s", consoleOutput.String())
+	}
+}
+
+func TestConsoleEntriesBaselinedTailPlacement(t *testing.T) {
+	t.Parallel()
+	entries := []score.Entry{
+		{ID: "pkg.Base", CRAP: 40, Violation: true, Baselined: true},
+		{ID: "pkg.Active", CRAP: 50, Violation: true},
+		{ID: "pkg.Ok", CRAP: 1, Violation: false},
+	}
+	got := consoleEntries(entries, 10)
+	if len(got) != 3 {
+		t.Fatalf("console entries = %d, want 3", len(got))
+	}
+	if got[0].ID != "pkg.Active" {
+		t.Fatalf("first console entry = %q, want active violation", got[0].ID)
+	}
+	if got[1].ID != "pkg.Base" || got[2].ID != "pkg.Ok" {
+		t.Fatalf("baselined/non-violating tail = %#v", got)
+	}
+}
+
 func TestWriteJSONEmptyEntriesAndDeterminism(t *testing.T) {
 	t.Parallel()
 
@@ -200,6 +261,45 @@ func TestWriteConsoleViolationsAndTop(t *testing.T) {
 	}
 }
 
+func TestWriteTotalCoverageFields(t *testing.T) {
+	t.Parallel()
+
+	total := 80.126
+	minimum := 90.0
+	res := score.Result{
+		Schema:    1,
+		Threshold: 30,
+		Summary: score.Summary{
+			Functions: 1, Violations: 0, MaxCRAP: 1,
+			TotalCoverage: &total, MinTotalCoverage: &minimum,
+		},
+	}
+	var jsonOutput bytes.Buffer
+	if err := Write(&jsonOutput, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write(JSON) error = %v", err)
+	}
+	var document struct {
+		Summary map[string]any `json:"summary"`
+	}
+	if err := json.Unmarshal(jsonOutput.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Summary["total_coverage"] != 80.13 {
+		t.Errorf("total_coverage = %v, want 80.13", document.Summary["total_coverage"])
+	}
+	if document.Summary["min_total_coverage"] != 90.0 {
+		t.Errorf("min_total_coverage = %v, want 90", document.Summary["min_total_coverage"])
+	}
+
+	var consoleOutput bytes.Buffer
+	if err := Write(&consoleOutput, res, WriteOptions{Format: FormatConsole}); err != nil {
+		t.Fatalf("Write(console) error = %v", err)
+	}
+	if !strings.Contains(consoleOutput.String(), "total coverage: 80.13% (minimum 90.00%)") {
+		t.Errorf("console missing total coverage line:\n%s", consoleOutput.String())
+	}
+}
+
 func TestWriteNegativeTop(t *testing.T) {
 	t.Parallel()
 
@@ -249,4 +349,133 @@ func TestUseColorBranches(t *testing.T) {
 
 func ptr(value string) *string {
 	return &value
+}
+
+func TestWriteGitHubAnnotations(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Threshold: 30,
+		Entries: []score.Entry{
+			{ID: "pkg.Ok", File: "a.go", Line: 2, Complexity: 1, Coverage: 1, CRAP: 1},
+			{ID: "pkg.B", File: "b.go", Line: 7, Complexity: 6, Coverage: 0.25, CRAP: 50, Violation: true},
+			{ID: "pkg.A", File: "a.go", Line: 9, Complexity: 5, Coverage: 0, CRAP: 40, Violation: true},
+			{ID: "pkg.Z", File: "z.go", Line: 3, Complexity: 7, Coverage: 0, CRAP: 50, Violation: true},
+		},
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, res, WriteOptions{Format: FormatGitHub}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	want := "::error file=b.go,line=7,title=CRAP violation::pkg.B CRAP 50 exceeds threshold 30 (complexity=6, coverage=25%25)\n" +
+		"::error file=z.go,line=3,title=CRAP violation::pkg.Z CRAP 50 exceeds threshold 30 (complexity=7, coverage=0%25)\n" +
+		"::error file=a.go,line=9,title=CRAP violation::pkg.A CRAP 40 exceeds threshold 30 (complexity=5, coverage=0%25)\n"
+	if buf.String() != want {
+		t.Errorf("GitHub annotations:\n got:\n%s\nwant:\n%s", buf.String(), want)
+	}
+}
+
+func TestWriteGitHubNoViolations(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{Threshold: 30, Entries: []score.Entry{
+		{ID: "pkg.Ok", File: "a.go", Line: 2, Complexity: 1, Coverage: 1, CRAP: 1},
+	}}
+	var buf bytes.Buffer
+	if err := Write(&buf, res, WriteOptions{Format: FormatGitHub}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("GitHub output = %q, want empty", buf.String())
+	}
+}
+
+func TestWriteGitHubEscaping(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{Threshold: 30, Entries: []score.Entry{
+		{ID: "pkg:One,%\r\nTwo", File: "dir:a,b%\r\n.go", Line: 4, Complexity: 3, Coverage: 0.25, CRAP: 31, Violation: true},
+	}}
+	var buf bytes.Buffer
+	if err := Write(&buf, res, WriteOptions{Format: FormatGitHub}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	want := "::error file=dir%3Aa%2Cb%25%0D%0A.go,line=4,title=CRAP violation::pkg:One,%25%0D%0ATwo CRAP 31 exceeds threshold 30 (complexity=3, coverage=25%25)\n"
+	if buf.String() != want {
+		t.Errorf("escaped GitHub output:\n got: %q\nwant: %q", buf.String(), want)
+	}
+}
+
+func TestWriteConsoleSeverityColors(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{Entries: []score.Entry{
+		{ID: "pkg.Error", File: "error.go", Line: 1, Complexity: 2, Coverage: 0, CRAP: 6, Violation: true, Severity: score.SeverityError},
+		{ID: "pkg.Warn", File: "warn.go", Line: 2, Complexity: 2, Coverage: 0, CRAP: 6, Violation: true, Severity: score.SeverityWarning},
+	}}
+	var buf bytes.Buffer
+	if err := Write(&buf, res, WriteOptions{Format: FormatConsole, TTY: true}); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if !strings.Contains(buf.String(), "\x1b[31m") {
+		t.Errorf("console output missing red ANSI for error: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), "\x1b[33m[warn]") {
+		t.Errorf("console output missing yellow ANSI for warning: %q", buf.String())
+	}
+}
+
+func TestWriteWarningViolation(t *testing.T) {
+	t.Parallel()
+
+	res := score.Result{
+		Threshold: 30,
+		Summary:   score.Summary{Functions: 1, Violations: 0, Warnings: 1},
+		Entries: []score.Entry{{
+			ID: "pkg.Warn", File: "p/a.go", Line: 3, Complexity: 4,
+			Coverage: 0, CRAP: 20, Violation: true,
+			Threshold: 10, Severity: score.SeverityWarning,
+		}},
+	}
+
+	var console bytes.Buffer
+	if err := Write(&console, res, WriteOptions{Format: FormatConsole}); err != nil {
+		t.Fatalf("Write(console) error = %v", err)
+	}
+	if !strings.Contains(console.String(), "[warn]") || !strings.Contains(console.String(), "1 warnings") {
+		t.Errorf("console warning output:\n%s", console.String())
+	}
+
+	var jsonOutput bytes.Buffer
+	if err := Write(&jsonOutput, res, WriteOptions{Format: FormatJSON}); err != nil {
+		t.Fatalf("Write(json) error = %v", err)
+	}
+	var document struct {
+		Summary struct {
+			Violations int `json:"violations"`
+			Warnings   int `json:"warnings"`
+		} `json:"summary"`
+		Entries []struct {
+			Threshold float64 `json:"threshold"`
+			Severity  string  `json:"severity"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(jsonOutput.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Summary.Violations != 0 || document.Summary.Warnings != 1 {
+		t.Errorf("JSON summary = %+v, want 0 violations/1 warnings", document.Summary)
+	}
+	if document.Entries[0].Threshold != 10 || document.Entries[0].Severity != "warning" {
+		t.Errorf("JSON entry threshold/severity = %v/%q, want 10/warning", document.Entries[0].Threshold, document.Entries[0].Severity)
+	}
+
+	var github bytes.Buffer
+	if err := Write(&github, res, WriteOptions{Format: FormatGitHub}); err != nil {
+		t.Fatalf("Write(github) error = %v", err)
+	}
+	wantGitHub := "::warning file=p/a.go,line=3,title=CRAP warning::pkg.Warn CRAP 20 exceeds threshold 10 (complexity=4, coverage=0%25)\n"
+	if github.String() != wantGitHub {
+		t.Errorf("GitHub warning:\n got: %q\nwant: %q", github.String(), wantGitHub)
+	}
 }

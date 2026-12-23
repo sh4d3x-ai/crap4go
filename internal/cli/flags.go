@@ -12,27 +12,76 @@ import (
 )
 
 type cliOptions struct {
-	configPath   string
-	threshold    float64
-	coverprofile string
-	runTests     bool
-	format       string
-	top          int
-	changed      bool
-	diff         bool
-	diffBase     string
-	thresholdSet bool
-	coverSet     bool
-	runSet       bool
-	formatSet    bool
-	topSet       bool
-	configSet    bool
+	configPath    string
+	threshold     float64
+	coverprofile  string
+	runTests      bool
+	format        string
+	top           int
+	changed       bool
+	diff          bool
+	diffBase      string
+	baseline      string
+	writeBaseline bool
+	thresholdSet  bool
+	coverSet      bool
+	runSet        bool
+	formatSet     bool
+	topSet        bool
+	configSet     bool
+	baselineSet   bool
 }
 
-func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOptions, []string, error) {
-	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	opts := cliOptions{configPath: "crap4go.yaml", format: "console"}
+var valueFlags = map[string]bool{
+	"config": true, "threshold": true, "coverprofile": true,
+	"diff-base": true, "format": true, "top": true,
+	"baseline": true,
+}
+
+func reorderArgs(args []string) []string {
+	var flagArgs []string
+	var positional []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			flagArgs = append(flagArgs, arg)
+			name := strings.TrimLeft(arg, "-")
+			if equals := strings.IndexByte(name, '='); equals >= 0 {
+				name = name[:equals]
+			}
+			if valueFlags[name] && !strings.Contains(arg, "=") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+
+	reordered := make([]string, 0, len(flagArgs)+len(positional)+1)
+	reordered = append(reordered, flagArgs...)
+	if len(positional) > 0 || containsDoubleDash(args) {
+		reordered = append(reordered, "--")
+		reordered = append(reordered, positional...)
+	}
+	return reordered
+}
+
+func containsDoubleDash(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return true
+		}
+	}
+	return false
+}
+
+func registerAnalyzeFlags(flags *flag.FlagSet, opts *cliOptions) {
 	flags.StringVar(&opts.configPath, "config", opts.configPath, "")
 	flags.Float64Var(&opts.threshold, "threshold", 30, "")
 	flags.StringVar(&opts.coverprofile, "coverprofile", "coverage.out", "")
@@ -42,7 +91,16 @@ func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOpti
 	flags.BoolVar(&opts.changed, "changed", false, "")
 	flags.BoolVar(&opts.diff, "diff", false, "")
 	flags.StringVar(&opts.diffBase, "diff-base", "", "")
-	if err := flags.Parse(args); err != nil {
+	flags.StringVar(&opts.baseline, "baseline", "", "")
+	flags.BoolVar(&opts.writeBaseline, "write-baseline", false, "")
+}
+
+func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOptions, []string, error) {
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	opts := cliOptions{configPath: "crap4go.yaml", format: "console"}
+	registerAnalyzeFlags(flags, &opts)
+	if err := flags.Parse(reorderArgs(args)); err != nil {
 		return opts, nil, err
 	}
 	for _, pattern := range flags.Args() {
@@ -67,6 +125,8 @@ func parseAnalyzeFlags(command string, args []string, stderr io.Writer) (cliOpti
 			opts.topSet = true
 		case "config":
 			opts.configSet = true
+		case "baseline":
+			opts.baselineSet = true
 		}
 	})
 	normalized := make([]string, len(flags.Args()))

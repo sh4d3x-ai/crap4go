@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/sh4d3x-ai/crap4go/internal/score"
 )
@@ -25,6 +26,8 @@ const (
 	FormatConsole Format = "console"
 	// FormatJSON writes the JSON Schema v1 document.
 	FormatJSON Format = "json"
+	// FormatGitHub writes GitHub Actions workflow error annotations.
+	FormatGitHub Format = "github"
 	// Console is a short alias for FormatConsole.
 	Console = FormatConsole
 	// JSON is a short alias for FormatJSON.
@@ -51,6 +54,8 @@ func Write(w io.Writer, res score.Result, opts WriteOptions) error {
 	switch opts.Format {
 	case FormatJSON:
 		return writeJSON(w, res)
+	case FormatGitHub:
+		return writeGitHub(w, res)
 	case FormatConsole, "":
 		return writeConsole(w, res, opts)
 	default:
@@ -58,12 +63,61 @@ func Write(w io.Writer, res score.Result, opts WriteOptions) error {
 	}
 }
 
+func writeGitHub(w io.Writer, res score.Result) error {
+	entries := append([]score.Entry(nil), res.Entries...)
+	sortEntries(entries)
+	for _, entry := range entries {
+		if !entry.Violation || entry.Baselined {
+			continue
+		}
+		file := escapeGitHubProperty(entry.File)
+		crap := strconv.FormatFloat(round2(entry.CRAP), 'f', -1, 64)
+		effectiveThreshold := res.Threshold
+		if entry.Threshold != 0 || entry.Severity != "" {
+			effectiveThreshold = entry.Threshold
+		}
+		threshold := strconv.FormatFloat(effectiveThreshold, 'f', -1, 64)
+		coverage := strconv.FormatFloat(round2(entry.Coverage*100), 'f', -1, 64)
+		message := fmt.Sprintf("%s CRAP %s exceeds threshold %s (complexity=%d, coverage=%s%%)",
+			entry.ID, crap, threshold, entry.Complexity, coverage)
+		command, title := "::error", "CRAP violation"
+		if entry.Severity == score.SeverityWarning {
+			command, title = "::warning", "CRAP warning"
+		}
+		if _, err := fmt.Fprintf(w, "%s file=%s,line=%d,title=%s::%s\n",
+			command, file, entry.Line, title, escapeGitHubMessage(message)); err != nil {
+			return fmt.Errorf("write GitHub annotation: %w", err)
+		}
+	}
+	return nil
+}
+
+func escapeGitHubProperty(value string) string {
+	replacer := strings.NewReplacer(
+		"%", "%25",
+		"\r", "%0D",
+		"\n", "%0A",
+		":", "%3A",
+		",", "%2C",
+	)
+	return replacer.Replace(value)
+}
+
+func escapeGitHubMessage(value string) string {
+	replacer := strings.NewReplacer(
+		"%", "%25",
+		"\r", "%0D",
+		"\n", "%0A",
+	)
+	return replacer.Replace(value)
+}
+
 func writeJSON(w io.Writer, res score.Result) error {
 	entries := append([]score.Entry(nil), res.Entries...)
 	sortEntries(entries)
 	documentEntries := make([]jsonEntry, 0, len(entries))
 	for _, entry := range entries {
-		documentEntries = append(documentEntries, jsonEntry{
+		item := jsonEntry{
 			ID:         entry.ID,
 			File:       entry.File,
 			Line:       entry.Line,
@@ -71,7 +125,16 @@ func writeJSON(w io.Writer, res score.Result) error {
 			Coverage:   round2(entry.Coverage),
 			CRAP:       round2(entry.CRAP),
 			Violation:  entry.Violation,
-		})
+			Baselined:  entry.Baselined,
+		}
+		if entry.Severity != "" && (entry.Threshold != res.Threshold || entry.Severity == score.SeverityWarning) {
+			threshold := entry.Threshold
+			item.Threshold = &threshold
+		}
+		if entry.Severity == score.SeverityWarning {
+			item.Severity = "warning"
+		}
+		documentEntries = append(documentEntries, item)
 	}
 
 	maxCRAP := maxEntryCRAP(entries)
@@ -81,9 +144,21 @@ func writeJSON(w io.Writer, res score.Result) error {
 		Summary: jsonSummary{
 			Functions:  len(entries),
 			Violations: countViolations(entries),
+			Warnings:   countWarnings(entries),
 			MaxCRAP:    round2(maxCRAP),
 		},
 		Entries: documentEntries,
+	}
+	if res.Summary.BaselinedViolations > 0 {
+		document.Summary.BaselinedViolations = &res.Summary.BaselinedViolations
+	}
+	if res.Summary.TotalCoverage != nil {
+		total := round2(*res.Summary.TotalCoverage)
+		document.Summary.TotalCoverage = &total
+	}
+	if res.Summary.MinTotalCoverage != nil {
+		minimum := round2(*res.Summary.MinTotalCoverage)
+		document.Summary.MinTotalCoverage = &minimum
 	}
 	if len(res.UncoveredUnknown) > 0 {
 		unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
@@ -123,10 +198,21 @@ func writeConsole(w io.Writer, res score.Result, opts WriteOptions) error {
 	}
 
 	maxCRAP := maxEntryCRAP(entries)
-	summary := fmt.Sprintf("%d functions, %d violations, max CRAP %.2f (threshold %s)",
-		len(entries), countViolations(entries), maxCRAP, strconv.FormatFloat(res.Threshold, 'f', -1, 64))
+	warnings := countWarnings(entries)
+	summary := fmt.Sprintf("%d functions, %d violations", len(entries), countViolations(entries))
+	if warnings > 0 {
+		summary += fmt.Sprintf(", %d warnings", warnings)
+	}
+	summary += fmt.Sprintf(", max CRAP %.2f (threshold %s)",
+		maxCRAP, strconv.FormatFloat(res.Threshold, 'f', -1, 64))
 	if _, err := fmt.Fprintln(w, summary); err != nil {
 		return fmt.Errorf("write console summary: %w", err)
+	}
+	if res.Summary.MinTotalCoverage != nil && res.Summary.TotalCoverage != nil {
+		if _, err := fmt.Fprintf(w, "total coverage: %.2f%% (minimum %.2f%%)\n",
+			*res.Summary.TotalCoverage, *res.Summary.MinTotalCoverage); err != nil {
+			return fmt.Errorf("write console total coverage: %w", err)
+		}
 	}
 	unknown := append([]score.UnknownEntry(nil), res.UncoveredUnknown...)
 	sortUnknown(unknown)
@@ -142,7 +228,7 @@ func consoleEntries(entries []score.Entry, top int) []score.Entry {
 	printed := make([]score.Entry, 0, len(entries))
 	nonViolations := make([]score.Entry, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Violation {
+		if entry.Violation && !entry.Baselined {
 			printed = append(printed, entry)
 		} else {
 			nonViolations = append(nonViolations, entry)
@@ -160,8 +246,18 @@ func consoleEntries(entries []score.Entry, top int) []score.Entry {
 func writeConsoleEntry(w io.Writer, entry score.Entry, useColor bool) error {
 	line := fmt.Sprintf("%.2f · %d · %.2f%% · %s · %s:%d",
 		entry.CRAP, entry.Complexity, entry.Coverage*100, entry.ID, entry.File, entry.Line)
-	if useColor && entry.Violation {
+	switch {
+	case entry.Baselined:
+		line = "[baselined] " + line
+	case entry.Violation && entry.Severity == score.SeverityWarning:
+		if useColor {
+			line = "\x1b[33m[warn]\x1b[0m " + line
+		} else {
+			line = "[warn] " + line
+		}
+	case useColor && entry.Violation:
 		line = "\x1b[31m" + line + "\x1b[0m"
+	default:
 	}
 	if _, err := fmt.Fprintln(w, line); err != nil {
 		return err
@@ -178,19 +274,26 @@ type jsonReport struct {
 }
 
 type jsonSummary struct {
-	Functions  int     `json:"functions"`
-	Violations int     `json:"violations"`
-	MaxCRAP    float64 `json:"max_crap"`
+	Functions           int      `json:"functions"`
+	Violations          int      `json:"violations"`
+	Warnings            int      `json:"warnings,omitempty"`
+	BaselinedViolations *int     `json:"baselined_violations,omitempty"`
+	MaxCRAP             float64  `json:"max_crap"`
+	TotalCoverage       *float64 `json:"total_coverage,omitempty"`
+	MinTotalCoverage    *float64 `json:"min_total_coverage,omitempty"`
 }
 
 type jsonEntry struct {
-	ID         string  `json:"id"`
-	File       string  `json:"file"`
-	Line       int     `json:"line"`
-	Complexity int     `json:"complexity"`
-	Coverage   float64 `json:"coverage"`
-	CRAP       float64 `json:"crap"`
-	Violation  bool    `json:"violation"`
+	ID         string   `json:"id"`
+	File       string   `json:"file"`
+	Line       int      `json:"line"`
+	Complexity int      `json:"complexity"`
+	Coverage   float64  `json:"coverage"`
+	CRAP       float64  `json:"crap"`
+	Violation  bool     `json:"violation"`
+	Baselined  bool     `json:"baselined,omitempty"`
+	Threshold  *float64 `json:"threshold,omitempty"`
+	Severity   string   `json:"severity,omitempty"`
 }
 
 type jsonUnknownEntry struct {
@@ -229,7 +332,17 @@ func sortEntries(entries []score.Entry) {
 func countViolations(entries []score.Entry) int {
 	count := 0
 	for _, entry := range entries {
-		if entry.Violation {
+		if entry.Violation && !entry.Baselined && entry.Severity != score.SeverityWarning {
+			count++
+		}
+	}
+	return count
+}
+
+func countWarnings(entries []score.Entry) int {
+	count := 0
+	for _, entry := range entries {
+		if entry.Violation && !entry.Baselined && entry.Severity == score.SeverityWarning {
 			count++
 		}
 	}

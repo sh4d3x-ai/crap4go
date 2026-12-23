@@ -44,3 +44,5 @@ Cross-feature architectural decisions and the Feature ADR Index. Feature-specifi
 | Feature ID | Title | ADR File | Status |
 | :--- | :--- | :--- | :--- |
 | `#1` | `[MVP] CRAP Metric CLI Quality Gate for Go` | `docs/adr/feature-1-crap4go-mvp.md` | Accepted |
+| `#22` | `[Feature] Adoption and quality signals for crap4go` | `docs/adr/feature-22-adoption-and-quality-signals.md` | Accepted |
+| `#29` | `[Feature] Stronger checks against weak tests and uneven code` | `docs/adr/feature-29-stronger-test-checks.md` | Accepted |

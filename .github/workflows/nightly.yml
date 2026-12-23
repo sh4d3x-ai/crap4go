@@ -1,0 +1,93 @@
+name: Nightly fuzz and mutation testing
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Weekly fuzz testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Fuzz FuzzComplexity
+        id: fuzz_complexity
+        run: go test -run=^$ -fuzz=^FuzzComplexity$ -fuzztime=60s ./internal/complexity
+
+      - name: Fuzz FuzzConfig
+        id: fuzz_config
+        if: ${{ always() }}
+        run: go test -run=^$ -fuzz=^FuzzConfig$ -fuzztime=60s ./internal/config
+
+      - name: Fuzz FuzzCoverageParser
+        id: fuzz_coverage
+        if: ${{ always() }}
+        run: go test -run=^$ -fuzz=^FuzzCoverageParser$ -fuzztime=60s ./internal/coverage
+
+      - name: Upload fuzz crash corpora
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crash-corpora
+          path: |
+            internal/complexity/testdata/fuzz
+            internal/config/testdata/fuzz
+            internal/coverage/testdata/fuzz
+          if-no-files-found: warn
+
+      - name: Append fuzz summary
+        if: ${{ always() }}
+        run: |
+          if [[ "${{ job.status }}" == "success" ]]; then
+            echo "### Fuzz testing: passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Fuzz testing: failed (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- FuzzComplexity (./internal/complexity): ${{ steps.fuzz_complexity.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- FuzzConfig (./internal/config): ${{ steps.fuzz_config.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- FuzzCoverageParser (./internal/coverage): ${{ steps.fuzz_coverage.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+
+  mutation:
+    name: Weekly mutation testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install gremlins
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.1
+
+      - name: Run mutation testing
+        run: |
+          timeout 18m "$(go env GOPATH)/bin/gremlins" unleash ./internal/score ./internal/complexity ./internal/coverage ./internal/config
+
+      - name: Append mutation summary
+        if: ${{ always() }}
+        run: |
+          if [[ "${{ job.status }}" == "success" ]]; then
+            echo "### Mutation testing: passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Mutation testing: failed or timed out (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+          fi

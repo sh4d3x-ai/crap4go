@@ -113,8 +113,10 @@ Flags:
   --changed             Scope to changed files
   --diff                Scope to lines changed since HEAD
   --diff-base <ref>     Scope to lines changed since ref
-  --format <format>     console or json (default console)
+  --format <format>     console, json, or github (default console)
   --top <n>             Console tail limit (0 = all violations + top 10)
+  --baseline <path>     Use a baseline file
+  --write-baseline      Write baseline and exit 0 after a successful analysis
   --help                Show this help
   --version             Print build version
 `)
