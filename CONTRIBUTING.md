@@ -15,7 +15,9 @@ before opening a pull request:
 make check
 ```
 
-CI runs the same command on Linux, macOS and Windows.
+CI runs the same command on Linux, macOS and Windows. It also scans the git
+history for committed secrets with [gitleaks](https://github.com/gitleaks/gitleaks).
+If it finds a real secret, revoke it first: removing the commit is not enough.
 
 ## Code rules
 
