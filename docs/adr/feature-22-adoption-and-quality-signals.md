@@ -10,7 +10,7 @@ Lower adoption friction on existing Go codebases and improve CI visibility and C
 - **#25**: Add baseline mode (`--baseline`, `--write-baseline`, `baseline.file`) using deterministic JSON (`schema: 1`) keyed by `Unit.ID` and `round2(CRAP)` comparison.
 - **#27**: Add a non-blocking weekly + manual `.github/workflows/nightly.yml` running `testing.F` fuzz targets and `gremlins` mutation testing with SHA-pinned actions.
 - **#24**: Measure and optionally gate statement coverage of lines changed by `--diff` / `--diff-base` via `coverage.ChangedLineCoverage` and `coverage.min_changed`.
-- **#33**: Pilot `crap4go` on a real Go project (`pilot-project`) and record findings.
+- **#33**: Pilot `crap4go` on a real Go project and record findings.
 
 ## 2. Contract & Architecture Decisions
 
@@ -117,7 +117,7 @@ flowchart LR
     T25["#25 Baseline mode (Done)"]
     T27["#27 Nightly fuzz & gremlins (Done)"]
     T24["#24 Changed-line coverage gate (Todo)"]
-    T33["#33 Real-project pilot (pilot-project)"]
+    T33["#33 Real-project pilot"]
 
     F22 --> T35
     F22 --> T26

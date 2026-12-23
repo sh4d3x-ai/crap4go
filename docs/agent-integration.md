@@ -137,7 +137,7 @@ jobs:
           go-version-file: go.mod
       - name: Install crap4go
         env:
-          VERSION: 0.1.0
+          VERSION: 0.2.0
         run: |
           base="https://github.com/sh4d3x-ai/crap4go/releases/download/v$VERSION"
           file="crap4go_${VERSION}_linux_amd64.tar.gz"
