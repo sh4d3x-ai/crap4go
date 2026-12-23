@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -40,11 +41,7 @@ func TestBaselineWriteDeterministic(t *testing.T) {
 	if bytes.Contains(got, []byte("timestamp")) || bytes.Contains(got, []byte(dir)) {
 		t.Fatalf("baseline contains nondeterministic or absolute data: %s", got)
 	}
-	if info, err := os.Stat(first); err != nil {
-		t.Fatal(err)
-	} else if info.Mode().Perm() != 0o600 {
-		t.Fatalf("baseline mode = %o, want 600", info.Mode().Perm())
-	}
+	assertBaselineMode(t, first)
 	if !strings.Contains(string(got), `"schema": 1`) {
 		t.Fatalf("baseline missing schema: %s", got)
 	}
@@ -58,6 +55,21 @@ func TestBaselineWriteDeterministic(t *testing.T) {
 	}
 	if loaded.Entries[0].File != "a.go" || loaded.Entries[1].File != "z.go" {
 		t.Fatalf("entries not sorted by file: %#v", loaded.Entries)
+	}
+}
+
+// assertBaselineMode checks Unix permission bits; Windows only exposes the read-only bit through Chmod.
+func assertBaselineMode(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("baseline mode = %o, want 600", info.Mode().Perm())
 	}
 }
 
